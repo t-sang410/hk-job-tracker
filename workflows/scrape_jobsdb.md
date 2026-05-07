@@ -26,4 +26,9 @@ uv run python -m tools.sync_to_sheets                     # push to Sheet
 - Spot-check 5 random rows against the live JobsDB page
 
 ## Known gotchas
-- _Document failures here as we hit them_ (rate limits, layout changes, captcha, etc.)
+- **Cloudflare on the public site, but not on the API.** `https://hk.jobsdb.com/jobs?...` and `/job/{id}` return Cloudflare challenge pages (HTTP 403). The internal SEEK-style API at `https://hk.jobsdb.com/api/jobsearch/v5/search` returns 200 with no challenge. v1 uses the API exclusively.
+- **JD text is teaser-only** (~150 chars). Full JD lives behind the Cloudflare-gated detail page. Filtering / scoring runs against title + teaser today; if precision suffers, add a Playwright-backed JD enricher as a follow-up step (`uv pip install -e ".[browser]"` then a second pass that hits each detail URL).
+- **Required query params**: `siteKey=HK-Main`, `sourcesystem=houston`. Without them the API still returns 200 but with a different shape.
+- **PageSize is fixed at 20** in the API; pagination is 1-based via `page=N`. `totalCount` in the response is reliable; `totalPages` is `null`.
+- **Cross-query dupes are common** — many roles match multiple queries. The scraper dedupes by `id` within a single run, and the runner upserts on the canonical key.
+- **Same role at multiple IDs** (e.g. company posts identical title twice). Upsert dedupes via `(company, normalized_title, location)`. Expect a small `unchanged` count on first runs.
