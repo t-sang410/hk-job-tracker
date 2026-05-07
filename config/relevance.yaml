@@ -51,14 +51,37 @@ jd_includes:
   "\\bkubernetes\\b": 1
   "\\b1[- ]2 years?\\b": 2
   "\\bup to 2 years?\\b": 3
+  # Current-student signals (Adam is a UBC year-2 finishing). Strong positives
+  # because most JDs that say these things are really targeting students.
+  "\\b(currently )?pursuing (a |an )?(bachelor'?s?|undergraduate|master'?s?|degree)\\b": 7
+  "\\bcurrent(ly)? (a )?(student|undergraduate)\\b": 6
+  "\\bpenultimate year\\b": 7
+  "\\bfinal[- ]year (student|undergrad)": 5
+  "\\b(year [23]|2nd year|3rd year|second year|third year)\\b": 5
+  "\\bundergraduate (student|intern)\\b": 4
+  "\\bstill in (school|university|college)\\b": 5
+  "\\b(students? (welcome|preferred|encouraged))\\b": 4
+  "\\b(open to|eligible for) (current )?students\\b": 5
 
 # JD regex => negative points (any match subtracts; helps catch senior roles whose title is generic).
 jd_excludes:
   "\\b([5-9]|1\\d)\\+?\\s*years?\\s*(of\\s*)?experience": -8
   "\\bminimum\\s*(of\\s*)?([5-9]|1\\d)\\+?\\s*years?": -8
+  "\\b(3|4)\\+?\\s*years?\\s*(of\\s*)?experience": -5  # mid-level
   "\\bproven track record\\b": -3
   "\\bteam lead(er)?\\b": -5
   "\\bmentor (junior|other)": -4
+  # Completed-degree requirements. Adam graduates in 2028, so any role
+  # demanding a finished degree is out of reach — push hard down the list.
+  "\\b(?:phd|ph\\.?d|doctorate)\\b(?:.{0,30}(?:required|preferred|essential|holder|or higher))?": -18
+  "\\b(master'?s?|m\\.?s\\.?|m\\.?eng\\.?)\\s*(?:degree)?\\s*(?:required|preferred|essential|or higher|holder|in)\\b": -15
+  "\\b(?:must (?:hold|have)|hold(?:ing|s)?)\\s+(?:a|an)?\\s*(?:bachelor'?s?|master'?s?|degree)\\b": -12
+  "\\b(bachelor'?s?|undergraduate)\\s+degree\\s+(?:required|essential|preferred|in [a-z])": -10
+  "\\bcompleted (?:bachelor'?s?|master'?s?|undergraduate|degree)\\b": -10
+  "\\b(?:degree|bachelor'?s?)\\s+holder\\b": -10
+  "\\b(?:recent|new)\\s+graduate(?:s)?\\s+only\\b": -10
+  "\\bgraduates? of\\b": -5
+  "\\bpost[- ]?graduation\\b": -5
 
 # Level enum => points.
 level_weights:
