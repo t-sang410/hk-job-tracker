@@ -1,0 +1,412 @@
+"""Google Sheets sync.
+
+SQLite is the source of truth for scraped data. The sheet is the surface where
+the user reviews jobs and writes manual `status` / `notes`. Sync is two-way for
+those two columns and one-way (SQLite → sheet) for everything else.
+
+First run:
+  - prompts an OAuth browser flow (uses ./credentials.json, caches ./token.json)
+  - creates a "HK Job Tracker" sheet with two tabs (Jobs, Scraper Health)
+  - writes the new sheet's ID to .env as GOOGLE_SHEET_ID
+
+Subsequent runs:
+  - read existing manual cells back into SQLite (user_status, user_notes)
+  - rewrite the Jobs tab from SQLite, preserving manual cells
+  - refresh the Scraper Health tab from scraper_runs
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import sqlite3
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import gspread
+from google.auth.transport.requests import Request
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+
+logger = logging.getLogger(__name__)
+
+# OAuth: spreadsheets for read/write, drive.file for create-and-share-only access
+# (drive.file scopes us to files we ourselves create — narrower than full drive).
+SCOPES = [
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/drive.file",
+]
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+CREDS_PATH = PROJECT_ROOT / "credentials.json"
+TOKEN_PATH = PROJECT_ROOT / "token.json"
+ENV_PATH = PROJECT_ROOT / ".env"
+
+SHEET_TITLE = "HK Job Tracker"
+JOBS_TAB = "Jobs"
+HEALTH_TAB = "Scraper Health"
+
+# Order matters — column index becomes part of the sheet contract.
+JOBS_HEADERS = [
+    "status",            # manual — preserved across syncs
+    "notes",             # manual — preserved across syncs
+    "is_relevant",
+    "relevance_score",
+    "company",
+    "title",
+    "level",
+    "category",
+    "location",
+    "posting_date",
+    "deadline",
+    "requires_chinese",
+    "salary",
+    "application_url",
+    "jd_preview",
+    "source",
+    "lifecycle_status",
+    "last_seen_date",
+    "first_seen_date",
+    "filter_reason",
+    "upsert_key",        # hidden helper — used to re-key sheet rows back to SQLite
+]
+
+HEALTH_HEADERS = [
+    "source",
+    "last_run_started",
+    "last_run_ended",
+    "duration_s",
+    "jobs_found",
+    "jobs_new",
+    "jobs_updated",
+    "jobs_unchanged",
+    "errors",
+    "last_error",
+    "status",
+]
+
+JD_PREVIEW_LEN = 300
+
+# Lifecycle thresholds. The plan calls these out as "stale > 7d, expired > 14d";
+# we treat anything not in the latest run but seen in the last 14 days as stale,
+# and anything beyond 14 days as expired. Tunable here.
+STALE_DAYS = 14
+
+
+# --------------------------------------------------------------------------- auth
+
+
+def get_client() -> gspread.Client:
+    """Authenticate via OAuth and return a ready gspread client.
+
+    Re-uses ./token.json when present and valid; falls back to a browser flow
+    using ./credentials.json otherwise. The browser flow is interactive and
+    blocks on the local loopback redirect.
+    """
+    creds: Credentials | None = None
+    if TOKEN_PATH.exists():
+        creds = Credentials.from_authorized_user_file(str(TOKEN_PATH), SCOPES)
+    if creds and creds.valid:
+        return gspread.authorize(creds)
+    if creds and creds.expired and creds.refresh_token:
+        creds.refresh(Request())
+    else:
+        if not CREDS_PATH.exists():
+            raise FileNotFoundError(
+                f"{CREDS_PATH} not found. Create an OAuth client (Desktop app) in "
+                "Google Cloud, enable Sheets + Drive APIs, download credentials.json "
+                "to the project root, then re-run. See workflows/sync_to_sheets.md."
+            )
+        flow = InstalledAppFlow.from_client_secrets_file(str(CREDS_PATH), SCOPES)
+        creds = flow.run_local_server(port=0)
+    TOKEN_PATH.write_text(creds.to_json())
+    return gspread.authorize(creds)
+
+
+# --------------------------------------------------------------------------- env
+
+
+def read_sheet_id_from_env() -> str | None:
+    if not ENV_PATH.exists():
+        return None
+    for line in ENV_PATH.read_text().splitlines():
+        s = line.strip()
+        if s.startswith("GOOGLE_SHEET_ID="):
+            v = s.split("=", 1)[1].strip().strip('"').strip("'")
+            return v or None
+    return None
+
+
+def write_sheet_id_to_env(sheet_id: str) -> None:
+    """Set GOOGLE_SHEET_ID in .env, replacing any existing value."""
+    if ENV_PATH.exists():
+        lines = ENV_PATH.read_text().splitlines()
+    else:
+        lines = []
+    new_lines: list[str] = []
+    found = False
+    for line in lines:
+        if line.strip().startswith("GOOGLE_SHEET_ID="):
+            new_lines.append(f"GOOGLE_SHEET_ID={sheet_id}")
+            found = True
+        else:
+            new_lines.append(line)
+    if not found:
+        new_lines.append(f"GOOGLE_SHEET_ID={sheet_id}")
+    ENV_PATH.write_text("\n".join(new_lines) + "\n")
+
+
+# --------------------------------------------------------------------- sheet shape
+
+
+def _ensure_spreadsheet(client: gspread.Client) -> gspread.Spreadsheet:
+    sheet_id = read_sheet_id_from_env()
+    if sheet_id:
+        try:
+            return client.open_by_key(sheet_id)
+        except gspread.exceptions.APIError as e:
+            logger.warning("Could not open sheet %s (%s); creating a new one", sheet_id, e)
+
+    ss = client.create(SHEET_TITLE)
+    write_sheet_id_to_env(ss.id)
+    logger.info("Created new sheet %s (id=%s)", SHEET_TITLE, ss.id)
+    return ss
+
+
+def _ensure_tabs(ss: gspread.Spreadsheet) -> tuple[gspread.Worksheet, gspread.Worksheet]:
+    titles = {ws.title: ws for ws in ss.worksheets()}
+    if JOBS_TAB in titles:
+        jobs_ws = titles[JOBS_TAB]
+    else:
+        jobs_ws = ss.add_worksheet(title=JOBS_TAB, rows=2, cols=len(JOBS_HEADERS))
+
+    if HEALTH_TAB in titles:
+        health_ws = titles[HEALTH_TAB]
+    else:
+        health_ws = ss.add_worksheet(title=HEALTH_TAB, rows=2, cols=len(HEALTH_HEADERS))
+
+    # If a default "Sheet1" exists from creation, drop it.
+    if "Sheet1" in titles and titles["Sheet1"].id != jobs_ws.id and titles["Sheet1"].id != health_ws.id:
+        ss.del_worksheet(titles["Sheet1"])
+
+    return jobs_ws, health_ws
+
+
+# ----------------------------------------------------------------- sync logic
+
+
+def _truncate_jd(jd: str | None) -> str:
+    if not jd:
+        return ""
+    s = jd.strip()
+    if len(s) <= JD_PREVIEW_LEN:
+        return s
+    return s[: JD_PREVIEW_LEN - 1].rstrip() + "…"
+
+
+def _format_salary(row: sqlite3.Row) -> str:
+    if row["raw_salary_text"]:
+        return row["raw_salary_text"]
+    if row["salary_min"] is not None and row["salary_max"] is not None:
+        cur = row["salary_currency"] or ""
+        if row["salary_min"] == row["salary_max"]:
+            return f"{cur}{row['salary_min']:,}".strip()
+        return f"{cur}{row['salary_min']:,}–{row['salary_max']:,}".strip()
+    return ""
+
+
+def _latest_run_per_source(conn: sqlite3.Connection) -> dict[str, datetime]:
+    rows = conn.execute(
+        """SELECT source, MAX(run_started_at) AS started
+           FROM scraper_runs WHERE status IN ('success','partial')
+           GROUP BY source"""
+    ).fetchall()
+    out: dict[str, datetime] = {}
+    for r in rows:
+        try:
+            out[r["source"]] = datetime.fromisoformat(r["started"])
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def _compute_lifecycle(
+    last_seen_iso: str,
+    source: str,
+    latest_run: dict[str, datetime],
+    *,
+    now: datetime,
+) -> str:
+    try:
+        last_seen = datetime.fromisoformat(last_seen_iso)
+    except (TypeError, ValueError):
+        return "unknown"
+    latest = latest_run.get(source)
+    if latest is not None and last_seen >= latest:
+        return "active"
+    age_days = (now - last_seen).days
+    if age_days <= STALE_DAYS:
+        return "stale"
+    return "expired"
+
+
+def _build_jobs_rows(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[list[Any]]:
+    """Render every SQLite row to a sheet row in JOBS_HEADERS order.
+
+    Sorted by relevance_score DESC (NULL last), then last_seen_date DESC.
+    """
+    now = now or datetime.now(timezone.utc)
+    latest_run = _latest_run_per_source(conn)
+    rows = conn.execute(
+        """SELECT * FROM jobs
+           ORDER BY (relevance_score IS NULL), relevance_score DESC, last_seen_date DESC"""
+    ).fetchall()
+
+    out: list[list[Any]] = []
+    for r in rows:
+        lifecycle = _compute_lifecycle(r["last_seen_date"], r["source"], latest_run, now=now)
+        salary = _format_salary(r)
+        out.append([
+            r["user_status"] or "",
+            r["user_notes"] or "",
+            "TRUE" if r["is_relevant"] else "FALSE",
+            r["relevance_score"] if r["relevance_score"] is not None else "",
+            r["company"],
+            r["title"],
+            r["level"] or "",
+            r["category"] or "",
+            r["location"] or "",
+            r["posting_date"] or "",
+            r["deadline"] or "",
+            "TRUE" if r["requires_chinese"] else "FALSE",
+            salary,
+            r["application_url"] or "",
+            _truncate_jd(r["jd_text"]),
+            r["source"],
+            lifecycle,
+            r["last_seen_date"] or "",
+            r["first_seen_date"] or "",
+            r["filter_reason"] or "",
+            r["upsert_key"],
+        ])
+    return out
+
+
+def _build_health_rows(conn: sqlite3.Connection) -> list[list[Any]]:
+    rows = conn.execute(
+        """SELECT s.* FROM scraper_runs s
+           JOIN (
+             SELECT source, MAX(id) AS max_id FROM scraper_runs GROUP BY source
+           ) latest ON latest.max_id = s.id
+           ORDER BY s.source"""
+    ).fetchall()
+    out: list[list[Any]] = []
+    for r in rows:
+        out.append([
+            r["source"],
+            r["run_started_at"] or "",
+            r["run_ended_at"] or "",
+            r["duration_s"] if r["duration_s"] is not None else "",
+            r["jobs_found"], r["jobs_new"], r["jobs_updated"], r["jobs_unchanged"],
+            r["errors"], r["last_error"] or "", r["status"],
+        ])
+    return out
+
+
+def _read_manual_columns(jobs_ws: gspread.Worksheet) -> dict[str, dict[str, str]]:
+    """Pull `status` and `notes` keyed by `upsert_key` from the existing sheet.
+
+    Returns an empty dict if the sheet is fresh (only header row, or empty).
+    """
+    values = jobs_ws.get_all_values()
+    if not values or len(values) < 2:
+        return {}
+    header = values[0]
+    try:
+        idx_status = header.index("status")
+        idx_notes = header.index("notes")
+        idx_key = header.index("upsert_key")
+    except ValueError:
+        # Old / hand-edited sheet without the expected columns. Skip preservation
+        # rather than silently overwriting.
+        logger.warning("Sheet header missing required columns; skipping manual-cell preservation")
+        return {}
+
+    out: dict[str, dict[str, str]] = {}
+    for row in values[1:]:
+        if len(row) <= idx_key:
+            continue
+        key = row[idx_key].strip()
+        if not key:
+            continue
+        out[key] = {
+            "status": row[idx_status].strip() if len(row) > idx_status else "",
+            "notes": row[idx_notes].strip() if len(row) > idx_notes else "",
+        }
+    return out
+
+
+def _persist_manual_to_sqlite(conn: sqlite3.Connection, manual: dict[str, dict[str, str]]) -> int:
+    """Push status + notes from the sheet back into SQLite. Returns updated rowcount."""
+    if not manual:
+        return 0
+    updates = [(v.get("status") or None, v.get("notes") or None, k) for k, v in manual.items()]
+    cur = conn.executemany(
+        "UPDATE jobs SET user_status=?, user_notes=? WHERE upsert_key=?",
+        updates,
+    )
+    conn.commit()
+    return cur.rowcount
+
+
+# --------------------------------------------------------------------- top-level
+
+
+def sync(conn: sqlite3.Connection, *, now: datetime | None = None) -> dict[str, int]:
+    """Full sync: read manual cells back, rewrite Jobs + Scraper Health.
+
+    `conn` is an open SQLite connection (same one the runner uses).
+    Returns a stats dict with row counts touched.
+    """
+    client = get_client()
+    ss = _ensure_spreadsheet(client)
+    jobs_ws, health_ws = _ensure_tabs(ss)
+
+    manual = _read_manual_columns(jobs_ws)
+    persisted = _persist_manual_to_sqlite(conn, manual)
+    logger.info("Read %d manual cells from sheet; persisted %d to SQLite", len(manual), persisted)
+
+    rows = _build_jobs_rows(conn, now=now)
+    logger.info("Writing %d job rows to %s tab", len(rows), JOBS_TAB)
+    jobs_ws.clear()
+    if rows:
+        jobs_ws.update(
+            range_name="A1",
+            values=[JOBS_HEADERS] + rows,
+            value_input_option="USER_ENTERED",
+        )
+    else:
+        jobs_ws.update(range_name="A1", values=[JOBS_HEADERS], value_input_option="USER_ENTERED")
+    jobs_ws.freeze(rows=1)
+
+    health = _build_health_rows(conn)
+    logger.info("Writing %d health rows to %s tab", len(health), HEALTH_TAB)
+    health_ws.clear()
+    if health:
+        health_ws.update(
+            range_name="A1",
+            values=[HEALTH_HEADERS] + health,
+            value_input_option="USER_ENTERED",
+        )
+    else:
+        health_ws.update(range_name="A1", values=[HEALTH_HEADERS], value_input_option="USER_ENTERED")
+    health_ws.freeze(rows=1)
+
+    return {
+        "manual_read": len(manual),
+        "manual_persisted": persisted,
+        "jobs_written": len(rows),
+        "health_written": len(health),
+        "sheet_id": ss.id,
+    }

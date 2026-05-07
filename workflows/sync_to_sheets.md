@@ -38,4 +38,8 @@ uv run python -m tools.sync_to_sheets
 - Delete a row's source from a scraper → re-run sync → row's `lifecycle_status` flips to `stale` after 7 days
 
 ## Known gotchas
-- _Document as encountered_ (rate limits, batch size limits, etc.)
+- **`drive.file` scope vs `drive`**: we use `drive.file`, which only grants access to files this app creates. That means the sheet only appears in the user's Drive after the sync creates it; you can't pre-create one in the UI and have the app find it. To use a pre-existing sheet, paste its ID into `GOOGLE_SHEET_ID` in `.env` — the app opens it via the Sheets API (which has separate scoping).
+- **Token expiry**: `token.json` refreshes automatically until the user revokes consent or the OAuth client config changes. If the sync starts erroring with `invalid_grant`, delete `token.json` and re-run to re-auth.
+- **Rate limits**: Google Sheets allows ~60 read/write requests per minute per user. The sync uses two batched `update` calls (one per tab) and one `clear` per tab, so a single sync is well within limits even with thousands of rows.
+- **`status` and `notes` are preserved by `upsert_key`**: do not delete the rightmost `upsert_key` column. If you ever want to add a new manual column, edit `JOBS_HEADERS` in `tools/sheets.py` and the persistence logic in `_read_manual_columns` / `_persist_manual_to_sqlite` together.
+- **Sheet schema drift**: if `JOBS_HEADERS` is reordered between syncs, manual cells re-key correctly via `upsert_key` (column lookup by name, not index). Adding columns is safe; removing the manual columns would silently drop their data.
