@@ -18,6 +18,7 @@ from tools.sheets import (
     _build_health_rows,
     _build_jobs_rows,
     _compute_lifecycle,
+    _parse_bool,
     _persist_manual_to_sqlite,
     _truncate_jd,
 )
@@ -170,14 +171,26 @@ class TestPersistManual:
         conn = _make_db(tmp_path)
         row = normalize_row(_raw())
         db.upsert_job(conn, row)
-        manual = {row["upsert_key"]: {"status": "Applied", "notes": "Followed up"}}
+        manual = {row["upsert_key"]: {"applied": 0, "status": "Applied", "notes": "Followed up"}}
         n = _persist_manual_to_sqlite(conn, manual)
         assert n == 1
         out = conn.execute(
-            "SELECT user_status, user_notes FROM jobs WHERE upsert_key=?", (row["upsert_key"],)
+            "SELECT user_applied, user_status, user_notes FROM jobs WHERE upsert_key=?", (row["upsert_key"],)
         ).fetchone()
         assert out["user_status"] == "Applied"
         assert out["user_notes"] == "Followed up"
+        assert out["user_applied"] == 0
+
+    def test_writes_user_applied_checkbox(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        manual = {row["upsert_key"]: {"applied": 1, "status": "", "notes": ""}}
+        _persist_manual_to_sqlite(conn, manual)
+        out = conn.execute(
+            "SELECT user_applied FROM jobs WHERE upsert_key=?", (row["upsert_key"],)
+        ).fetchone()
+        assert out["user_applied"] == 1
 
     def test_empty_dict_is_noop(self, tmp_path):
         conn = _make_db(tmp_path)
@@ -185,6 +198,44 @@ class TestPersistManual:
 
     def test_unknown_keys_silently_ignored(self, tmp_path):
         conn = _make_db(tmp_path)
-        # No matching row in DB. UPDATE should match 0 rows; no error.
-        n = _persist_manual_to_sqlite(conn, {"deadbeef": {"status": "x", "notes": "y"}})
+        n = _persist_manual_to_sqlite(conn, {"deadbeef": {"applied": 0, "status": "x", "notes": "y"}})
         assert n == 0
+
+
+class TestParseBool:
+    def test_true_variants(self):
+        assert _parse_bool("TRUE") == 1
+        assert _parse_bool("true") == 1
+        assert _parse_bool("True") == 1
+        assert _parse_bool(" TRUE ") == 1
+
+    def test_false_variants(self):
+        assert _parse_bool("FALSE") == 0
+        assert _parse_bool("false") == 0
+        assert _parse_bool("") == 0
+        assert _parse_bool("garbage") == 0
+
+
+class TestBuildJobsRowsApplied:
+    def test_applied_column_renders_user_applied(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        # Set user_applied=1 directly
+        conn.execute("UPDATE jobs SET user_applied=1 WHERE upsert_key=?", (row["upsert_key"],))
+        conn.commit()
+        rows = _build_jobs_rows(conn)
+        applied_idx = JOBS_HEADERS.index("applied")
+        assert rows[0][applied_idx] == "TRUE"
+
+    def test_applied_default_false(self, tmp_path):
+        conn = _make_db(tmp_path)
+        db.upsert_job(conn, normalize_row(_raw()))
+        rows = _build_jobs_rows(conn)
+        applied_idx = JOBS_HEADERS.index("applied")
+        assert rows[0][applied_idx] == "FALSE"
+
+    def test_applied_is_first_column(self):
+        # Column order matters — `applied` must be the first manual column so
+        # it sits leftmost for easy clicking.
+        assert JOBS_HEADERS[0] == "applied"

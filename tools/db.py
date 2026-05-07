@@ -17,7 +17,7 @@ from typing import Any
 
 DB_PATH = Path(__file__).resolve().parent.parent / ".tmp" / "jobs.db"
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -69,7 +69,8 @@ CREATE TABLE IF NOT EXISTS jobs (
 
     -- Round-tripped from Sheet
     user_status TEXT,
-    user_notes TEXT
+    user_notes TEXT,
+    user_applied INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_source       ON jobs(source);
@@ -124,6 +125,10 @@ MIGRATIONS: dict[int, list[str]] = {
         "ALTER TABLE jobs ADD COLUMN duration TEXT",
         "ALTER TABLE jobs ADD COLUMN start_date TEXT",
         "ALTER TABLE jobs ADD COLUMN jd_full_fetched INTEGER NOT NULL DEFAULT 0",
+    ],
+    2: [
+        # v2 → v3: round-trip the 'applied' checkbox from the sheet.
+        "ALTER TABLE jobs ADD COLUMN user_applied INTEGER NOT NULL DEFAULT 0",
     ],
 }
 
