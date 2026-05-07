@@ -1,0 +1,47 @@
+# Rules that decide is_relevant + filter_reason.
+# Matching is case-insensitive. Patterns are Python regex, anchored with \b where word boundaries matter.
+
+# A row is relevant only if at least ONE include_titles pattern matches the title.
+# (Empty title => not relevant.)
+include_titles:
+  - "\\bintern(ship)?\\b"
+  - "\\bsummer analyst\\b"
+  - "\\btechnology analyst\\b"
+  - "\\bgraduate (program(me)?|analyst|trainee|developer|engineer)\\b"
+  - "\\bnew[- ]?grad(uate)?\\b"
+  - "\\bentry[- ]?level\\b"
+  - "\\bplacement\\b"
+  - "\\bindustrial trainee\\b"
+  - "\\bjunior\\b"
+  - "\\banalyst\\b"          # broad — many bank programs use just "Analyst"
+  - "\\bI\\s*&\\s*T\\b"      # HSBC IT graduate program shorthand
+
+# Any match here => not relevant (filter_reason="title_excluded:<pattern>").
+exclude_titles:
+  - "\\bsenior\\b"
+  - "\\bsr\\.?\\b"
+  - "\\blead\\b"
+  - "\\bprincipal\\b"
+  - "\\bmanager\\b"
+  - "\\bdirector\\b"
+  - "\\b(vp|vice president)\\b"
+  - "\\bstaff (engineer|developer)\\b"
+  - "\\bhead of\\b"
+  - "\\bchief\\b"
+
+# JD patterns indicating excessive YOE => not relevant (filter_reason="yoe_too_high:<years>").
+exclude_jd_yoe_patterns:
+  - "\\b([3-9]|[12]\\d)\\+?\\s*years?\\s*(of\\s*)?(relevant\\s*)?(work\\s*)?experience"
+  - "minimum\\s*(of\\s*)?([3-9]|[12]\\d)\\+?\\s*years?"
+  - "at\\s*least\\s*([3-9]|[12]\\d)\\+?\\s*years?"
+
+# JD/title patterns that mark requires_chinese=TRUE but DO NOT exclude.
+flag_chinese_required:
+  - "cantonese\\s*(speaker|required|fluency|fluent|proficient|proficiency|native)"
+  - "mandarin\\s*(speaker|required|fluency|fluent|proficient|proficiency|native)"
+  - "(written|spoken)\\s*chinese"
+  - "中文"
+  - "普通話"
+  - "普通话"
+  - "廣東話"
+  - "粤语"

@@ -1,0 +1,36 @@
+# JobsDB search queries. Each query is run for "all of HK".
+# The runner paginates each query, dedupes URLs across queries, and upserts.
+# Tune by adding/removing entries; no code change needed.
+
+queries:
+  # Software engineering
+  - software engineer intern
+  - software engineer graduate
+  - software developer intern
+  - junior software engineer
+  - new graduate software
+
+  # Quant / fintech
+  - quantitative developer intern
+  - quant developer graduate
+  - quantitative researcher intern
+  - quantitative analyst graduate
+
+  # Data
+  - data analyst intern
+  - data analyst graduate
+  - data engineer intern
+  - data scientist graduate
+
+  # Banking / finance tech
+  - technology analyst intern
+  - technology analyst program
+  - summer analyst technology
+  - graduate analyst program
+  - i&t graduate
+
+  # Generic / catch-all
+  - internship 2026
+  - summer internship technology
+  - placement student
+  - industrial trainee

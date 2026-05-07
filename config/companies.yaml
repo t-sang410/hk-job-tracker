@@ -1,0 +1,26 @@
+# Tier-2 companies. ATS types: greenhouse | lever | workday | custom.
+# Step 4 of the build plan populates this file via research; entries below are PLACEHOLDERS
+# pending verification. The Greenhouse/Lever scrapers iterate this file and use only entries
+# with their matching ats_type.
+#
+# Schema per entry:
+#   name: display name (used as `company` in DB)
+#   ats_type: greenhouse | lever | workday | custom
+#   board_token: greenhouse/lever board slug (e.g. "janestreet" => boards.greenhouse.io/janestreet)
+#   careers_url: full URL — required for workday/custom; informational for greenhouse/lever
+#   workday_tenant: workday-only (e.g. "hsbc.wd3.myworkdayjobs.com")
+#   workday_site: workday-only site path (e.g. "External")
+#   tags: free-form list (quant, bank, big-tech, crypto, local) for filtering reports
+
+companies: []
+# Example shape — DO NOT trust these tokens until verified in step 4:
+#   - name: Jane Street
+#     ats_type: greenhouse
+#     board_token: janestreet
+#     tags: [quant]
+#   - name: HSBC
+#     ats_type: workday
+#     workday_tenant: hsbc.wd3.myworkdayjobs.com
+#     workday_site: External
+#     careers_url: https://hsbc.wd3.myworkdayjobs.com/External
+#     tags: [bank]

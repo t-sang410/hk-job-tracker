@@ -1,0 +1,72 @@
+# Relevance scoring weights. Score is the sum of all matching weights (no caps in v1).
+# Tune by editing this file; rerun `python -m tools.runner --rescore` to re-score existing rows
+# without re-scraping.
+
+# Title regex => points (case-insensitive).
+title_includes:
+  "\\bintern(ship)?\\b": 5
+  "\\bsummer analyst\\b": 5
+  "\\btechnology analyst\\b": 4
+  "\\bgraduate (program(me)?|analyst|trainee|developer|engineer)\\b": 4
+  "\\bnew[- ]?grad(uate)?\\b": 4
+  "\\bentry[- ]?level\\b": 3
+  "\\bjunior\\b": 2
+  "\\bsoftware (engineer|developer)\\b": 3
+  "\\b(quant|quantitative)\\s*(developer|researcher|trader|engineer)\\b": 3
+  "\\bdata (analyst|scientist|engineer)\\b": 2
+  "\\bfull[- ]?stack\\b": 2
+  "\\bbackend\\b": 2
+  "\\bfrontend\\b": 1
+
+# Title regex => negative points.
+title_excludes:
+  "\\bsenior\\b": -10
+  "\\blead\\b": -8
+  "\\bprincipal\\b": -10
+  "\\bmanager\\b": -10
+  "\\bdirector\\b": -10
+
+# Category enum => points. Categories are derived in tools/score.py from title+JD heuristics.
+category_priority:
+  swe: 5
+  quant: 5
+  data: 3
+  banking-tech: 2
+  adjacent: 1
+  unsure: 0
+
+# JD regex => points (any match adds the points once; not per-occurrence).
+jd_includes:
+  "\\bfresh graduate\\b": 4
+  "\\bno (prior )?experience required\\b": 4
+  "\\bsummer (2026|2027)\\b": 5
+  "\\binternship 202[67]\\b": 5
+  "\\bpython\\b": 2
+  "\\bc\\+\\+\\b": 2
+  "\\bjava\\b": 1
+  "\\btypescript\\b": 2
+  "\\breact\\b": 1
+  "\\bsql\\b": 1
+  "\\baws\\b": 1
+  "\\bkubernetes\\b": 1
+  "\\b1[- ]2 years?\\b": 2
+  "\\bup to 2 years?\\b": 3
+
+# JD regex => negative points (any match subtracts; helps catch senior roles whose title is generic).
+jd_excludes:
+  "\\b([5-9]|1\\d)\\+?\\s*years?\\s*(of\\s*)?experience": -8
+  "\\bminimum\\s*(of\\s*)?([5-9]|1\\d)\\+?\\s*years?": -8
+  "\\bproven track record\\b": -3
+  "\\bteam lead(er)?\\b": -5
+  "\\bmentor (junior|other)": -4
+
+# Level enum => points.
+level_weights:
+  intern: 6
+  new-grad: 5
+  "1-2yr": 3
+  "senior-skip": -10
+  unknown: 0
+
+# Optional per-company nudge. Empty by default; populate when you want to prioritize specific firms.
+company_bonus: {}
