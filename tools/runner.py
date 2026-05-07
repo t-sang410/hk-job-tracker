@@ -134,6 +134,60 @@ def _run_scraper(scraper: Scraper, *, dry_run: bool, limit: int | None) -> int:
     return 0 if status == "success" else 1
 
 
+def _re_extract_from_cached_jd() -> int:
+    """Re-run deadline / duration / start_date extractors over jd_text already
+    in SQLite. No network — useful after editing tools/extractors.py.
+    """
+    from tools import extractors
+    log = logging.getLogger("runner")
+    conn = db.connect()
+    rows = conn.execute(
+        "SELECT id, title, jd_text FROM jobs WHERE jd_full_fetched = 1"
+    ).fetchall()
+    log.info("Re-extracting deadline/duration/start_date over %d cached JDs", len(rows))
+    deadline_n = duration_n = start_n = 0
+    for r in rows:
+        title = r["title"] or ""
+        jd = r["jd_text"] or ""
+        duration = extractors.extract_duration(title, jd)
+        deadline = extractors.extract_deadline(title, jd)
+        start_date = extractors.extract_start_date(title, jd)
+        deadline_n += int(bool(deadline))
+        duration_n += int(bool(duration))
+        start_n += int(bool(start_date))
+        conn.execute(
+            "UPDATE jobs SET duration=?, deadline=?, start_date=? WHERE id=?",
+            (duration, deadline, start_date, r["id"]),
+        )
+    conn.commit()
+    conn.close()
+    log.info(
+        "Re-extracted: with_deadline=%d with_duration=%d with_start_date=%d",
+        deadline_n, duration_n, start_n,
+    )
+    return 0
+
+
+def _enrich_jobsdb_jds(*, only_relevant: bool, limit: int | None) -> int:
+    """Run the JobsDB full-JD enrichment pass. Imported lazily so users without
+    Playwright installed can still use the rest of the runner."""
+    logger = logging.getLogger("runner")
+    try:
+        from tools.scrapers.jobsdb_jd import enrich_jobsdb
+    except ImportError as e:
+        logger.error(
+            "Playwright not installed. Run: uv pip install playwright && "
+            "uv run python -m playwright install chromium  (error: %s)", e,
+        )
+        return 1
+    conn = db.connect()
+    try:
+        enrich_jobsdb(conn, only_relevant=only_relevant, limit=limit)
+    finally:
+        conn.close()
+    return 0
+
+
 def _rescore_existing() -> int:
     """Re-run filter + level + score over rows already in SQLite. No network."""
     logger = logging.getLogger("runner")
@@ -185,14 +239,36 @@ def main(argv: list[str] | None = None) -> int:
         "--rescore", action="store_true",
         help="Re-run filter+level+score over existing SQLite rows. No scraping. Use after editing config/filter.yaml or config/relevance.yaml.",
     )
+    parser.add_argument(
+        "--enrich-jd", action="store_true",
+        help="JobsDB-only second pass: fetch full JD via Playwright, extract deadline/duration/start_date.",
+    )
+    parser.add_argument(
+        "--re-extract-jd", action="store_true",
+        help="Re-run deadline/duration/start_date extractors over jd_text already in SQLite. No Playwright. Use after editing tools/extractors.py.",
+    )
+    parser.add_argument(
+        "--enrich-all-rows", action="store_true",
+        help="With --enrich-jd, enrich every row including is_relevant=0 (default: relevant only).",
+    )
     args = parser.parse_args(argv)
 
     if args.rescore:
         _configure_logging("rescore")
         return _rescore_existing()
 
+    if args.enrich_jd:
+        _configure_logging("enrich")
+        return _enrich_jobsdb_jds(
+            only_relevant=not args.enrich_all_rows, limit=args.limit,
+        )
+
+    if args.re_extract_jd:
+        _configure_logging("re-extract")
+        return _re_extract_from_cached_jd()
+
     if not args.source:
-        parser.error("--source is required (or use --rescore)")
+        parser.error("--source is required (or use --rescore / --enrich-jd / --re-extract-jd)")
 
     sources: list[str] = sorted(SCRAPER_REGISTRY) if args.source == "all" else [args.source]
     rc = 0

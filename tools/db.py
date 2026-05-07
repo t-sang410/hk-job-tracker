@@ -17,7 +17,7 @@ from typing import Any
 
 DB_PATH = Path(__file__).resolve().parent.parent / ".tmp" / "jobs.db"
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -52,6 +52,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     category TEXT,
     level TEXT,
     deadline TEXT,
+    duration TEXT,
+    start_date TEXT,
+    jd_full_fetched INTEGER NOT NULL DEFAULT 0,
     raw_salary_text TEXT,
     salary_min INTEGER,
     salary_max INTEGER,
@@ -107,19 +110,56 @@ def connect(db_path: Path | str = DB_PATH) -> sqlite3.Connection:
     return conn
 
 
+def _existing_columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+# Each migration is a list of statements run in order. Keyed by the
+# `from_version` it upgrades.
+MIGRATIONS: dict[int, list[str]] = {
+    1: [
+        # v1 → v2: add JD-enrichment columns. Defaults so existing rows are
+        # consistent: jd_full_fetched=0 means "still teaser-only, eligible for
+        # the next enrich pass".
+        "ALTER TABLE jobs ADD COLUMN duration TEXT",
+        "ALTER TABLE jobs ADD COLUMN start_date TEXT",
+        "ALTER TABLE jobs ADD COLUMN jd_full_fetched INTEGER NOT NULL DEFAULT 0",
+    ],
+}
+
+
 def migrate(db_path: Path | str = DB_PATH) -> None:
     conn = connect(db_path)
     try:
+        # First-time bootstrap: full schema. ALTER TABLE statements below are
+        # no-ops on a fresh DB but matter for upgrades.
         conn.executescript(SCHEMA)
         cur = conn.execute("SELECT version FROM schema_version LIMIT 1")
         row = cur.fetchone()
-        if row is None:
+        from_version = row["version"] if row else 0
+
+        if from_version == 0:
             conn.execute("INSERT INTO schema_version(version) VALUES (?)", (SCHEMA_VERSION,))
-        elif row["version"] != SCHEMA_VERSION:
-            # Future: migration steps keyed off row["version"].
+        elif from_version < SCHEMA_VERSION:
+            existing = _existing_columns(conn, "jobs")
+            for v in range(from_version, SCHEMA_VERSION):
+                steps = MIGRATIONS.get(v, [])
+                for stmt in steps:
+                    # ALTER TABLE ADD COLUMN is the only kind we support today.
+                    # Skip if the column already exists (defensive).
+                    if stmt.upper().startswith("ALTER TABLE JOBS ADD COLUMN"):
+                        col = stmt.split("ADD COLUMN", 1)[1].strip().split()[0]
+                        if col in existing:
+                            continue
+                    conn.execute(stmt)
+                    if stmt.upper().startswith("ALTER TABLE JOBS ADD COLUMN"):
+                        col = stmt.split("ADD COLUMN", 1)[1].strip().split()[0]
+                        existing.add(col)
+            conn.execute("UPDATE schema_version SET version=?", (SCHEMA_VERSION,))
+        elif from_version > SCHEMA_VERSION:
             raise RuntimeError(
-                f"Schema version mismatch: db={row['version']} code={SCHEMA_VERSION}. "
-                "Add a migration step before bumping SCHEMA_VERSION."
+                f"DB at version {from_version} is newer than this code's "
+                f"SCHEMA_VERSION={SCHEMA_VERSION}. Update the codebase before running."
             )
         conn.commit()
     finally:
@@ -145,6 +185,8 @@ INCOMING_COLUMNS = (
     "category",
     "level",
     "deadline",
+    "duration",
+    "start_date",
     "raw_salary_text",
     "salary_min",
     "salary_max",
