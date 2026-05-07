@@ -1,4 +1,10 @@
-from tools.extractors import enrich, extract_deadline, extract_duration, extract_start_date
+from tools.extractors import (
+    enrich,
+    extract_deadline,
+    extract_duration,
+    extract_start_date,
+    parse_duration_months,
+)
 
 
 class TestExtractDuration:
@@ -102,6 +108,53 @@ class TestExtractStartDate:
 
     def test_no_match(self):
         assert extract_start_date("Intern", "Looking for a software intern.") is None
+
+
+class TestParseDurationMonths:
+    def test_one_year(self):
+        assert parse_duration_months("1-year programme") == 12.0
+        assert parse_duration_months("1 year contract") == 12.0
+        assert parse_duration_months("one-year graduate") == 12.0
+
+    def test_two_year(self):
+        assert parse_duration_months("2-year graduate program") == 24.0
+        assert parse_duration_months("two year programme") == 24.0
+
+    def test_months_simple(self):
+        assert parse_duration_months("6 months") == 6.0
+        assert parse_duration_months("3-month internship") == 3.0
+        assert parse_duration_months("12-month") == 12.0
+
+    def test_month_range_returns_upper_bound(self):
+        # Worst case is what matters for scoring against a max-commit threshold.
+        assert parse_duration_months("6–12 month") == 12.0
+        assert parse_duration_months("3 to 6 months") == 6.0
+
+    def test_weeks(self):
+        # 10 weeks ≈ 2.31 months
+        v = parse_duration_months("10 weeks")
+        assert v is not None and 2.2 < v < 2.4
+        v2 = parse_duration_months("12 weeks")
+        assert v2 is not None and 2.7 < v2 < 2.9
+
+    def test_week_range_returns_upper(self):
+        v = parse_duration_months("8-12 weeks")
+        assert v is not None and 2.7 < v < 2.9  # 12 weeks → ~2.76 months
+
+    def test_seasonal(self):
+        assert parse_duration_months("Summer 2026") == 3.0
+        assert parse_duration_months("Winter 2025/26") == 3.0
+
+    def test_date_range(self):
+        # 1 June to 31 August → 3 months (June, July, August)
+        assert parse_duration_months("1 June to 31 August 2026") == 3.0
+        # June to September → 4 months inclusive
+        assert parse_duration_months("June to September 2026") == 4.0
+
+    def test_unparseable(self):
+        assert parse_duration_months(None) is None
+        assert parse_duration_months("") is None
+        assert parse_duration_months("flexible") is None
 
 
 class TestEnrich:

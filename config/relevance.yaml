@@ -93,3 +93,13 @@ level_weights:
 
 # Optional per-company nudge. Empty by default; populate when you want to prioritize specific firms.
 company_bonus: {}
+
+# Penalize roles whose duration is too long for Adam to commit to. He's in
+# year 2 finishing — anything past ~4 months collides with school. Per-month
+# scaling so 5-month roles get a small nudge but year-long programmes drop hard.
+# Only applied when the duration parses to a numeric month count
+# (tools.extractors.parse_duration_months); unparseable durations are unaffected.
+duration_penalty:
+  threshold_months: 4
+  per_month_over: -3
+  max_penalty: -15

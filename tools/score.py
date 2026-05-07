@@ -14,6 +14,8 @@ from typing import Any
 
 import yaml
 
+from tools import extractors
+
 CONFIG_PATH = Path(__file__).resolve().parent.parent / "config" / "relevance.yaml"
 
 
@@ -27,6 +29,10 @@ class ScoreRules:
         self.category_priority: dict[str, float] = raw.get("category_priority") or {}
         self.level_weights: dict[str, float] = raw.get("level_weights") or {}
         self.company_bonus: dict[str, float] = raw.get("company_bonus") or {}
+        dp = raw.get("duration_penalty") or {}
+        self.duration_threshold_months: float = float(dp.get("threshold_months", 0)) if dp else 0.0
+        self.duration_per_month_over: float = float(dp.get("per_month_over", 0)) if dp else 0.0
+        self.duration_max_penalty: float = float(dp.get("max_penalty", 0)) if dp else 0.0
 
 
 @lru_cache(maxsize=1)
@@ -88,6 +94,23 @@ def score_row(row: dict[str, Any], rules: ScoreRules | None = None) -> dict[str,
         breakdown[f"level:{level}"] = float(lw)
     if (bw := rules.company_bonus.get(company)) is not None and bw:
         breakdown[f"company:{company}"] = float(bw)
+
+    # Duration penalty: applied when we can parse the duration to numeric months
+    # AND it exceeds the configured threshold. Scales linearly with overage,
+    # capped at duration_max_penalty.
+    duration_text = row.get("duration")
+    if (
+        duration_text
+        and rules.duration_threshold_months > 0
+        and rules.duration_per_month_over < 0
+    ):
+        months = extractors.parse_duration_months(duration_text)
+        if months is not None and months > rules.duration_threshold_months:
+            over = months - rules.duration_threshold_months
+            penalty = rules.duration_per_month_over * over
+            # max() clamps a more-negative value to the cap (cap is negative).
+            penalty = max(penalty, rules.duration_max_penalty)
+            breakdown[f"duration:{months:.1f}mo>{rules.duration_threshold_months:.0f}"] = round(penalty, 2)
 
     row["relevance_score"] = round(sum(breakdown.values()), 3)
     row["score_breakdown"] = json.dumps(breakdown, ensure_ascii=False, sort_keys=True)

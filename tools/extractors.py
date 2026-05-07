@@ -171,3 +171,109 @@ def enrich(row: dict) -> dict:
     row["deadline"] = extract_deadline(title, jd)
     row["start_date"] = extract_start_date(title, jd)
     return row
+
+
+# ----------------------------------------------------------------- numeric duration
+
+# Maps written numbers to digits (only the small ones — anything larger is rare
+# in this domain and likely a false positive).
+_WRITTEN_NUMBERS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}
+
+_MONTH_NAMES = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+    "january": 1, "february": 2, "march": 3, "april": 4, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11,
+    "december": 12,
+}
+
+# Precompiled regexes ordered most-specific → least-specific.
+_DUR_YEAR_RX = re.compile(
+    r"\b(\d+|one|two|three|four|five)[\- ]?(?:year|yr)s?\b", re.IGNORECASE
+)
+_DUR_MONTH_RANGE_RX = re.compile(
+    r"\b(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\s+months?\b", re.IGNORECASE
+)
+_DUR_MONTH_RX = re.compile(r"\b(\d{1,2})\s*[\- ]?months?\b", re.IGNORECASE)
+_DUR_WEEK_RANGE_RX = re.compile(
+    r"\b(\d{1,2})\s*(?:-|–|to)\s*(\d{1,2})\s+weeks?\b", re.IGNORECASE
+)
+_DUR_WEEK_RX = re.compile(r"\b(\d{1,2})\s*[\- ]?weeks?\b", re.IGNORECASE)
+_DUR_SEASON_RX = re.compile(
+    r"\b(?:summer|winter|spring|autumn|fall)\s+\d{4}\b", re.IGNORECASE
+)
+_DUR_DATE_RANGE_RX = re.compile(
+    r"\b(\d{1,2})\s+(\w+)(?:\s+\d{4})?\s+(?:to|-|–|until|through)\s+"
+    r"(\d{1,2})\s+(\w+)(?:\s+\d{4})?\b",
+    re.IGNORECASE,
+)
+# Bare month-to-month ("June to September 2026", "Sept – Feb")
+_DUR_MONTH_TO_MONTH_RX = re.compile(
+    r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+"
+    r"(?:to|-|–|until|through)\s+"
+    r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|"
+    r"aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+    re.IGNORECASE,
+)
+
+
+def parse_duration_months(text: Optional[str]) -> Optional[float]:
+    """Convert a duration phrase to its length in months.
+
+    Returns None if the phrase can't be parsed into a numeric duration.
+    Range phrases ("6-12 months", "10-12 weeks") return the *upper* bound —
+    the conservative choice when scoring against a max-commit threshold.
+
+    Examples:
+        "1-year programme"                   -> 12.0
+        "10 weeks"                           -> 2.31  (10*7/30.44)
+        "6 months"                           -> 6.0
+        "6-12 month internship"              -> 12.0  (worst case)
+        "Summer 2026"                        -> 3.0   (typical seasonal)
+        "1 June to 31 August 2026"           -> 3.0
+    """
+    if not text:
+        return None
+    s = text.strip().lower()
+
+    if m := _DUR_YEAR_RX.search(s):
+        n = m.group(1)
+        years = float(_WRITTEN_NUMBERS[n]) if n in _WRITTEN_NUMBERS else float(n)
+        return years * 12
+
+    if m := _DUR_MONTH_RANGE_RX.search(s):
+        return float(m.group(2))
+    if m := _DUR_MONTH_RX.search(s):
+        return float(m.group(1))
+
+    if m := _DUR_WEEK_RANGE_RX.search(s):
+        return float(m.group(2)) * 7 / 30.44
+    if m := _DUR_WEEK_RX.search(s):
+        return float(m.group(1)) * 7 / 30.44
+
+    if _DUR_SEASON_RX.search(s):
+        return 3.0
+
+    if m := _DUR_DATE_RANGE_RX.search(s):
+        m1 = _MONTH_NAMES.get(m.group(2)[:3].lower())
+        m2 = _MONTH_NAMES.get(m.group(4)[:3].lower())
+        if m1 and m2:
+            diff = m2 - m1
+            if diff < 0:
+                diff += 12
+            return float(diff + 1)  # inclusive month count
+
+    if m := _DUR_MONTH_TO_MONTH_RX.search(s):
+        m1 = _MONTH_NAMES.get(m.group(1)[:3].lower())
+        m2 = _MONTH_NAMES.get(m.group(2)[:3].lower())
+        if m1 and m2:
+            diff = m2 - m1
+            if diff < 0:
+                diff += 12
+            return float(diff + 1)
+
+    return None

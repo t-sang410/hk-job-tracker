@@ -192,11 +192,18 @@ def _rescore_existing() -> int:
     """Re-run filter + level + score over rows already in SQLite. No network."""
     logger = logging.getLogger("runner")
     conn = db.connect()
-    rows = conn.execute("SELECT id, company, title, jd_text, level FROM jobs").fetchall()
+    rows = conn.execute(
+        "SELECT id, company, title, jd_text, level, duration FROM jobs"
+    ).fetchall()
     logger.info("Re-scoring %d existing rows", len(rows))
     updated = 0
     for r in rows:
-        d = {"title": r["title"], "company": r["company"], "jd_text": r["jd_text"] or ""}
+        d = {
+            "title": r["title"],
+            "company": r["company"],
+            "jd_text": r["jd_text"] or "",
+            "duration": r["duration"],  # used by duration_penalty in scorer
+        }
         job_filter.apply_filter(d)
         level.apply_level(d)
         score.score_row(d)
