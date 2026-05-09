@@ -184,8 +184,20 @@ def _call_openai(system: str, user: str, *, model: str = "gpt-4o-mini") -> tuple
     return raw, usage
 
 
+def _ensure_env_loaded() -> None:
+    """Load .env into os.environ if it hasn't been loaded yet. python-dotenv
+    is already in requirements; we only call this from the live code path so
+    tests stay isolated from the user's local .env file."""
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    except ImportError:
+        pass
+
+
 def _call_llm(system: str, user: str) -> tuple[str, dict]:
     """Dispatch to Anthropic if ANTHROPIC_API_KEY is set, else OpenAI."""
+    _ensure_env_loaded()
     if os.environ.get("ANTHROPIC_API_KEY"):
         return _call_anthropic(system, user)
     if os.environ.get("OPENAI_API_KEY"):

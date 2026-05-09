@@ -168,6 +168,34 @@ def _re_extract_from_cached_jd() -> int:
     return 0
 
 
+def _llm_rerank_top_n(top_n: int) -> int:
+    """Run Stage 2 LLM rerank over the top N is_relevant=1 rows by keyword score.
+
+    Imported lazily so users without the anthropic SDK installed can still
+    use the rest of the runner. Cache: rows whose jd_hash already matches
+    the persisted llm_jd_hash are skipped.
+    """
+    log = logging.getLogger("runner")
+    try:
+        from tools.llm_rerank import rerank
+    except ImportError as e:
+        log.error("anthropic SDK not installed. Run: .venv/bin/python -m pip install "
+                  "anthropic -i https://pypi.tuna.tsinghua.edu.cn/simple  (error: %s)", e)
+        return 1
+    conn = db.connect()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM jobs WHERE is_relevant=1 "
+            "ORDER BY relevance_score DESC LIMIT ?",
+            (top_n,),
+        ).fetchall()
+        log.info("Reranking up to %d rows (top by keyword score)", len(rows))
+        rerank(rows, top_n=top_n, conn=conn)
+    finally:
+        conn.close()
+    return 0
+
+
 def _enrich_jobsdb_jds(*, only_relevant: bool, limit: int | None) -> int:
     """Run the JobsDB full-JD enrichment pass. Imported lazily so users without
     Playwright installed can still use the rest of the runner."""
@@ -258,6 +286,14 @@ def main(argv: list[str] | None = None) -> int:
         "--enrich-all-rows", action="store_true",
         help="With --enrich-jd, enrich every row including is_relevant=0 (default: relevant only).",
     )
+    parser.add_argument(
+        "--llm-rerank", action="store_true",
+        help="Stage 2: LLM-rerank the top --rerank-top-n is_relevant=1 rows by keyword score.",
+    )
+    parser.add_argument(
+        "--rerank-top-n", type=int, default=200,
+        help="With --llm-rerank, cap how many rows go through the LLM (default 200).",
+    )
     args = parser.parse_args(argv)
 
     if args.rescore:
@@ -274,8 +310,12 @@ def main(argv: list[str] | None = None) -> int:
         _configure_logging("re-extract")
         return _re_extract_from_cached_jd()
 
+    if args.llm_rerank:
+        _configure_logging("llm-rerank")
+        return _llm_rerank_top_n(args.rerank_top_n)
+
     if not args.source:
-        parser.error("--source is required (or use --rescore / --enrich-jd / --re-extract-jd)")
+        parser.error("--source is required (or use --rescore / --enrich-jd / --re-extract-jd / --llm-rerank)")
 
     sources: list[str] = sorted(SCRAPER_REGISTRY) if args.source == "all" else [args.source]
     rc = 0
