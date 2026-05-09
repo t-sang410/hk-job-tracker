@@ -45,3 +45,53 @@ flag_chinese_required:
   - "普通话"
   - "廣東話"
   - "粤语"
+
+# Stage 1 hard filters. Any match drops is_relevant=0 with the corresponding
+# filter_reason. Run AFTER the existing rules above; a match here overrides a
+# pass from the includes/excludes layer.
+hard_filters:
+  # 1+ year of professional experience required. Carve-out applied in code:
+  # if the surrounding 60-char window mentions "intern", the match is skipped
+  # (so "1+ year of internship experience" passes).
+  # The (?<![\d-]) lookbehind prevents matching the "2" in "0-2 years"; we
+  # only want lower-bound-only signals like "1+ year" or "3 years".
+  requires_experience:
+    - "(?<![\\d-])\\d+\\+?\\s*(?:years?|yrs?)(?:\\s+(?:of\\s+)?(?:\\w+\\s+){0,4}?)?experience"
+    - "minimum\\s+(?:of\\s+)?\\d+\\s*(?:years?|yrs?)"
+    - "experienced\\s+(?:developer|engineer|programmer)"
+
+  # JD demands a completed bachelor / master / PhD.
+  requires_completed_degree:
+    - "(?:already\\s+)?graduated"
+    - "bachelor'?s\\s+degree\\s+holder"
+    - "master'?s\\s+(?:degree\\s+)?(?:required|preferred)"
+    - "ph\\.?d\\.?\\s+(?:required|preferred)"
+    - "post[- ]graduate"
+    - "alumni[- ]only"
+    - "completed\\s+(?:undergraduate|bachelor)"
+
+  # JD ∪ title must contain at least ONE of these keywords; otherwise the role
+  # is treated as full-time non-internship and dropped.
+  not_internship:
+    - "intern"
+    - "internship"
+    - "trainee"
+    - "student\\s+program(?:me)?"
+    - "summer\\s+program(?:me)?"
+    - "stem\\s+internship"
+    - "placement"
+    - "co[- ]op"
+
+  # Drop if a parseable start date lies outside this window. Unparseable or
+  # missing dates pass.
+  out_of_window:
+    earliest: "2026-03-01"
+    latest:   "2026-09-30"
+
+  # Industries the user is not interested in. Title or JD match drops the row.
+  excluded_industries:
+    - "MDRT|million\\s+dollar\\s+round\\s+table"
+    - "insurance\\s+(?:agent|sales|advisor|consultant)"
+    - "(?:network|multi[- ]?level)\\s+marketing|\\bMLM\\b"
+    - "(?:recruitment|recruiting)\\s+(?:agency|consultancy|firm)"
+    - "telemarketing|cold[- ]call(?:ing)?"

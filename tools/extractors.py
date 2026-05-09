@@ -135,8 +135,10 @@ _START_PATTERNS = [
     # "Start date: June 2026" / "Starting date: 1 June 2026"
     r"(?:start(?:ing)?\s+date|commencement\s+date)\s*[:\-]?\s*"
     r"(\d{1,2}\s+" + _MONTH + r"(?:\s+\d{4})?|" + _MONTH + r"\s+\d{4})",
-    # "Starts in June 2026" / "Commencing 1 June 2026" / "Begins June 2026"
-    r"(?:start[s]?(?:\s+in)?|begins?(?:\s+in)?|commenc(?:es|ing))\s+"
+    # "Starts in June 2026" / "Commencing 1 June 2026" / "Begins June 2026" /
+    # "Internship starting January 2026" — "starting" added so bare phrasings
+    # without "starting date" are still caught.
+    r"(?:start(?:s|ing)?(?:\s+in)?|begins?(?:\s+in)?|commenc(?:es|ing))\s+"
     r"(\d{1,2}\s+" + _MONTH + r"(?:\s+\d{4})?|" + _MONTH + r"\s+\d{4})",
     # "From June 2026" near start-related context (light context check)
     r"(?:programme?\s+(?:starts?|begins?|commences?|runs)\s+(?:in|from))\s+"
