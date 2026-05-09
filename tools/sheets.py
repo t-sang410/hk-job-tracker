@@ -54,7 +54,12 @@ JOBS_HEADERS = [
     "status",            # manual — preserved across syncs
     "notes",             # manual — preserved across syncs
     "is_relevant",
-    "relevance_score",
+    "relevance_score",   # blended (0.3 × keyword + 0.7 × llm) when llm_score
+                         # is set; otherwise = keyword score for visibility
+    "keyword_score",     # raw stage-1 keyword score (always populated)
+    "llm_score",         # stage-2 landability ∈ [0, 1] (blank until reranked)
+    "llm_reasoning",     # 1-2 sentence rationale from the LLM
+    "deal_breakers",     # comma-joined list of issues from the LLM
     "company",
     "title",
     "level",
@@ -75,6 +80,11 @@ JOBS_HEADERS = [
     "filter_reason",
     "upsert_key",        # hidden helper — used to re-key sheet rows back to SQLite
 ]
+
+# Blend coefficients for the displayed `relevance_score` column. Tuneable in
+# one place — re-running sync re-blends without re-paying for LLM calls.
+KEYWORD_WEIGHT = 0.3
+LLM_WEIGHT = 0.7
 
 HEALTH_HEADERS = [
     "source",
@@ -255,29 +265,64 @@ def _compute_lifecycle(
     return "expired"
 
 
+def _blended_score(keyword: float | None, llm: float | None) -> float | None:
+    """Return the displayed relevance_score:
+      - if both keyword and llm are present: 0.3 × keyword + 0.7 × llm
+      - if only keyword: keyword (so non-reranked rows still rank)
+      - if neither: None
+    """
+    if keyword is None:
+        return None
+    if llm is None:
+        return float(keyword)
+    return KEYWORD_WEIGHT * float(keyword) + LLM_WEIGHT * float(llm)
+
+
+def _format_deal_breakers(blob: str | None) -> str:
+    if not blob:
+        return ""
+    try:
+        items = json.loads(blob)
+    except (json.JSONDecodeError, ValueError):
+        return ""
+    return ", ".join(str(x) for x in items if x)
+
+
 def _build_jobs_rows(conn: sqlite3.Connection, *, now: datetime | None = None) -> list[list[Any]]:
     """Render every SQLite row to a sheet row in JOBS_HEADERS order.
 
-    Sorted by relevance_score DESC (NULL last), then last_seen_date DESC.
+    Sorted by the blended relevance score DESC (NULL last), then
+    last_seen_date DESC. The blended score is computed on the SQL side via
+    COALESCE so it stays consistent with the cell value rendered below.
     """
     now = now or datetime.now(timezone.utc)
     latest_run = _latest_run_per_source(conn)
     rows = conn.execute(
-        """SELECT * FROM jobs
-           ORDER BY (relevance_score IS NULL), relevance_score DESC, last_seen_date DESC"""
+        """SELECT *,
+                  COALESCE(? * relevance_score + ? * llm_score, relevance_score) AS _blended
+           FROM jobs
+           ORDER BY (relevance_score IS NULL), _blended DESC, last_seen_date DESC""",
+        (KEYWORD_WEIGHT, LLM_WEIGHT),
     ).fetchall()
 
     out: list[list[Any]] = []
     for r in rows:
         lifecycle = _compute_lifecycle(r["last_seen_date"], r["source"], latest_run, now=now)
         salary = _format_salary(r)
+        keyword = r["relevance_score"]
+        llm = r["llm_score"]
+        blended = _blended_score(keyword, llm)
         out.append([
             "TRUE" if r["user_applied"] else "FALSE",
             "TRUE" if r["user_not_applying"] else "FALSE",
             r["user_status"] or "",
             r["user_notes"] or "",
             "TRUE" if r["is_relevant"] else "FALSE",
-            r["relevance_score"] if r["relevance_score"] is not None else "",
+            round(blended, 3) if blended is not None else "",
+            keyword if keyword is not None else "",
+            llm if llm is not None else "",
+            r["llm_reasoning"] or "",
+            _format_deal_breakers(r["llm_deal_breakers"]),
             r["company"],
             r["title"],
             r["level"] or "",

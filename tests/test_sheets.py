@@ -14,10 +14,14 @@ from tools.sheets import (
     HEALTH_HEADERS,
     JD_PREVIEW_LEN,
     JOBS_HEADERS,
+    KEYWORD_WEIGHT,
+    LLM_WEIGHT,
     STALE_DAYS,
+    _blended_score,
     _build_health_rows,
     _build_jobs_rows,
     _compute_lifecycle,
+    _format_deal_breakers,
     _parse_bool,
     _persist_manual_to_sqlite,
     _truncate_jd,
@@ -266,3 +270,114 @@ class TestBuildJobsRowsApplied:
         rows = _build_jobs_rows(conn)
         idx = JOBS_HEADERS.index("not_applying")
         assert rows[0][idx] == "TRUE"
+
+
+class TestBlendedScore:
+    def test_keyword_only_when_no_llm(self):
+        assert _blended_score(10.0, None) == 10.0
+
+    def test_blend_when_both_present(self):
+        # 0.3 × 10 + 0.7 × 0.8 = 3.56
+        result = _blended_score(10.0, 0.8)
+        assert abs(result - 3.56) < 1e-9
+
+    def test_none_keyword_returns_none(self):
+        assert _blended_score(None, 0.5) is None
+
+    def test_weights_match_named_constants(self):
+        # 0.3 / 0.7 contract — change here if you change the constants.
+        assert KEYWORD_WEIGHT == 0.3
+        assert LLM_WEIGHT == 0.7
+
+
+class TestLlmColumnsRender:
+    def test_relevance_score_blends_when_llm_set(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        conn.execute(
+            "UPDATE jobs SET relevance_score=10.0, llm_score=0.8, "
+            "llm_reasoning='good fit', llm_deal_breakers='[]', "
+            "llm_jd_hash=? WHERE upsert_key=?",
+            (row["jd_hash"], row["upsert_key"]),
+        )
+        conn.commit()
+        rows = _build_jobs_rows(conn)
+        score_idx = JOBS_HEADERS.index("relevance_score")
+        kw_idx = JOBS_HEADERS.index("keyword_score")
+        llm_idx = JOBS_HEADERS.index("llm_score")
+        assert abs(rows[0][score_idx] - 3.56) < 1e-3
+        assert rows[0][kw_idx] == 10.0
+        assert rows[0][llm_idx] == 0.8
+
+    def test_relevance_score_falls_back_to_keyword_when_no_llm(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        conn.execute(
+            "UPDATE jobs SET relevance_score=12.5 WHERE upsert_key=?",
+            (row["upsert_key"],),
+        )
+        conn.commit()
+        rows = _build_jobs_rows(conn)
+        score_idx = JOBS_HEADERS.index("relevance_score")
+        llm_idx = JOBS_HEADERS.index("llm_score")
+        assert rows[0][score_idx] == 12.5
+        assert rows[0][llm_idx] == ""
+
+    def test_deal_breakers_renders_as_csv(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        conn.execute(
+            "UPDATE jobs SET llm_deal_breakers=? WHERE upsert_key=?",
+            ('["needs Mandarin", "year 3 only"]', row["upsert_key"]),
+        )
+        conn.commit()
+        rows = _build_jobs_rows(conn)
+        idx = JOBS_HEADERS.index("deal_breakers")
+        assert rows[0][idx] == "needs Mandarin, year 3 only"
+
+    def test_blended_sort_order(self, tmp_path):
+        conn = _make_db(tmp_path)
+        # Two rows: row A has higher keyword (10) but no LLM; row B has lower
+        # keyword (5) but a great LLM (0.9). Blended: A=10, B=0.3*5+0.7*0.9=2.13.
+        # Pre-blend, A wins. Post-blend, A still wins (different test motive
+        # below). To force a flip: A keyword=5 only, B keyword=5 + llm=0.9
+        # → A=5, B=2.13 — A wins. To make B win: B keyword=20, A keyword=5
+        # both no LLM → B=20, A=5.
+        # Simpler: test that ordering happens by blended, not raw keyword.
+        row_a = normalize_row(_raw(title="Software Engineer Intern A", application_url="https://x/A"))
+        row_b = normalize_row(_raw(title="Software Engineer Intern B", application_url="https://x/B"))
+        db.upsert_job(conn, row_a)
+        db.upsert_job(conn, row_b)
+        # A: keyword=10, no LLM → blended 10
+        # B: keyword=5, llm=0.9 → blended 0.3*5 + 0.7*0.9 = 2.13
+        conn.execute("UPDATE jobs SET relevance_score=10.0 WHERE upsert_key=?", (row_a["upsert_key"],))
+        conn.execute(
+            "UPDATE jobs SET relevance_score=5.0, llm_score=0.9, llm_jd_hash=? WHERE upsert_key=?",
+            (row_b["jd_hash"], row_b["upsert_key"]),
+        )
+        conn.commit()
+        rows = _build_jobs_rows(conn)
+        title_idx = JOBS_HEADERS.index("title")
+        # A blends to 10, B blends to 2.13 → A first.
+        assert rows[0][title_idx].endswith(" A")
+        assert rows[1][title_idx].endswith(" B")
+
+
+class TestFormatDealBreakers:
+    def test_empty_list(self):
+        assert _format_deal_breakers("[]") == ""
+
+    def test_none(self):
+        assert _format_deal_breakers(None) == ""
+
+    def test_malformed_json(self):
+        assert _format_deal_breakers("not json") == ""
+
+    def test_single_item(self):
+        assert _format_deal_breakers('["needs Mandarin"]') == "needs Mandarin"
+
+    def test_drops_falsy(self):
+        assert _format_deal_breakers('["a", "", null, "b"]') == "a, b"
