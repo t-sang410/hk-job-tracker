@@ -171,26 +171,39 @@ class TestPersistManual:
         conn = _make_db(tmp_path)
         row = normalize_row(_raw())
         db.upsert_job(conn, row)
-        manual = {row["upsert_key"]: {"applied": 0, "status": "Applied", "notes": "Followed up"}}
+        manual = {row["upsert_key"]: {"applied": 0, "not_applying": 0, "status": "Applied", "notes": "Followed up"}}
         n = _persist_manual_to_sqlite(conn, manual)
         assert n == 1
         out = conn.execute(
-            "SELECT user_applied, user_status, user_notes FROM jobs WHERE upsert_key=?", (row["upsert_key"],)
+            "SELECT user_applied, user_not_applying, user_status, user_notes FROM jobs WHERE upsert_key=?",
+            (row["upsert_key"],),
         ).fetchone()
         assert out["user_status"] == "Applied"
         assert out["user_notes"] == "Followed up"
         assert out["user_applied"] == 0
+        assert out["user_not_applying"] == 0
 
     def test_writes_user_applied_checkbox(self, tmp_path):
         conn = _make_db(tmp_path)
         row = normalize_row(_raw())
         db.upsert_job(conn, row)
-        manual = {row["upsert_key"]: {"applied": 1, "status": "", "notes": ""}}
+        manual = {row["upsert_key"]: {"applied": 1, "not_applying": 0, "status": "", "notes": ""}}
         _persist_manual_to_sqlite(conn, manual)
         out = conn.execute(
             "SELECT user_applied FROM jobs WHERE upsert_key=?", (row["upsert_key"],)
         ).fetchone()
         assert out["user_applied"] == 1
+
+    def test_writes_user_not_applying_checkbox(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        manual = {row["upsert_key"]: {"applied": 0, "not_applying": 1, "status": "", "notes": ""}}
+        _persist_manual_to_sqlite(conn, manual)
+        out = conn.execute(
+            "SELECT user_not_applying FROM jobs WHERE upsert_key=?", (row["upsert_key"],)
+        ).fetchone()
+        assert out["user_not_applying"] == 1
 
     def test_empty_dict_is_noop(self, tmp_path):
         conn = _make_db(tmp_path)
@@ -198,7 +211,7 @@ class TestPersistManual:
 
     def test_unknown_keys_silently_ignored(self, tmp_path):
         conn = _make_db(tmp_path)
-        n = _persist_manual_to_sqlite(conn, {"deadbeef": {"applied": 0, "status": "x", "notes": "y"}})
+        n = _persist_manual_to_sqlite(conn, {"deadbeef": {"applied": 0, "not_applying": 0, "status": "x", "notes": "y"}})
         assert n == 0
 
 
@@ -239,3 +252,17 @@ class TestBuildJobsRowsApplied:
         # Column order matters — `applied` must be the first manual column so
         # it sits leftmost for easy clicking.
         assert JOBS_HEADERS[0] == "applied"
+
+    def test_not_applying_is_second_column(self):
+        # `not_applying` lives next to `applied` for ergonomics.
+        assert JOBS_HEADERS[1] == "not_applying"
+
+    def test_not_applying_renders(self, tmp_path):
+        conn = _make_db(tmp_path)
+        row = normalize_row(_raw())
+        db.upsert_job(conn, row)
+        conn.execute("UPDATE jobs SET user_not_applying=1 WHERE upsert_key=?", (row["upsert_key"],))
+        conn.commit()
+        rows = _build_jobs_rows(conn)
+        idx = JOBS_HEADERS.index("not_applying")
+        assert rows[0][idx] == "TRUE"

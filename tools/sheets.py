@@ -50,6 +50,7 @@ HEALTH_TAB = "Scraper Health"
 # Order matters — column index becomes part of the sheet contract.
 JOBS_HEADERS = [
     "applied",           # manual checkbox — preserved across syncs
+    "not_applying",      # manual checkbox — preserved across syncs
     "status",            # manual — preserved across syncs
     "notes",             # manual — preserved across syncs
     "is_relevant",
@@ -272,6 +273,7 @@ def _build_jobs_rows(conn: sqlite3.Connection, *, now: datetime | None = None) -
         salary = _format_salary(r)
         out.append([
             "TRUE" if r["user_applied"] else "FALSE",
+            "TRUE" if r["user_not_applying"] else "FALSE",
             r["user_status"] or "",
             r["user_notes"] or "",
             "TRUE" if r["is_relevant"] else "FALSE",
@@ -343,8 +345,9 @@ def _read_manual_columns(jobs_ws: gspread.Worksheet) -> dict[str, dict[str, str]
     except ValueError:
         logger.warning("Sheet header missing required columns; skipping manual-cell preservation")
         return {}
-    # `applied` is a newer addition — tolerate sheets that don't have it yet.
+    # Newer additions — tolerate sheets that pre-date them.
     idx_applied = header.index("applied") if "applied" in header else None
+    idx_not_applying = header.index("not_applying") if "not_applying" in header else None
 
     out: dict[str, dict[str, str]] = {}
     for row in values[1:]:
@@ -356,8 +359,12 @@ def _read_manual_columns(jobs_ws: gspread.Worksheet) -> dict[str, dict[str, str]
         applied_val = (
             _parse_bool(row[idx_applied]) if idx_applied is not None and len(row) > idx_applied else 0
         )
+        not_applying_val = (
+            _parse_bool(row[idx_not_applying]) if idx_not_applying is not None and len(row) > idx_not_applying else 0
+        )
         out[key] = {
             "applied": applied_val,
+            "not_applying": not_applying_val,
             "status": row[idx_status].strip() if len(row) > idx_status else "",
             "notes": row[idx_notes].strip() if len(row) > idx_notes else "",
         }
@@ -365,12 +372,13 @@ def _read_manual_columns(jobs_ws: gspread.Worksheet) -> dict[str, dict[str, str]
 
 
 def _persist_manual_to_sqlite(conn: sqlite3.Connection, manual: dict[str, dict]) -> int:
-    """Push applied + status + notes from the sheet back into SQLite. Returns updated rowcount."""
+    """Push applied + not_applying + status + notes from the sheet back into SQLite."""
     if not manual:
         return 0
     updates = [
         (
             int(v.get("applied", 0) or 0),
+            int(v.get("not_applying", 0) or 0),
             v.get("status") or None,
             v.get("notes") or None,
             k,
@@ -378,43 +386,137 @@ def _persist_manual_to_sqlite(conn: sqlite3.Connection, manual: dict[str, dict])
         for k, v in manual.items()
     ]
     cur = conn.executemany(
-        "UPDATE jobs SET user_applied=?, user_status=?, user_notes=? WHERE upsert_key=?",
+        """UPDATE jobs SET user_applied=?, user_not_applying=?,
+                            user_status=?, user_notes=?
+           WHERE upsert_key=?""",
         updates,
     )
     conn.commit()
     return cur.rowcount
 
 
-def _ensure_applied_checkbox_validation(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksheet) -> None:
-    """Apply BOOLEAN data validation to the `applied` column so cells render as checkboxes.
+# Sheets API requires column ranges as numeric indices. Compute once.
+_CHECKBOX_COLUMNS = ("applied", "not_applying")
 
-    gspread's Worksheet.update() writes 'TRUE'/'FALSE' as plain text by default.
-    Adding a BOOLEAN data-validation rule on the column tells Google Sheets to
-    render those values as clickable checkboxes — and rejects any other input,
-    so the column stays type-safe.
+
+def _ensure_checkbox_validation(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksheet) -> None:
+    """Apply BOOLEAN data validation to the checkbox columns so they render as
+    clickable checkboxes (and reject non-boolean input).
 
     Idempotent — re-applying on every sync is cheap insurance.
     """
-    applied_col = JOBS_HEADERS.index("applied")  # 0-based
-    request = {
-        "requests": [{
+    requests = []
+    for col_name in _CHECKBOX_COLUMNS:
+        idx = JOBS_HEADERS.index(col_name)
+        requests.append({
             "setDataValidation": {
                 "range": {
                     "sheetId": jobs_ws.id,
-                    "startRowIndex": 1,            # skip header
-                    "endRowIndex": 10000,          # cover way more than we need
-                    "startColumnIndex": applied_col,
-                    "endColumnIndex": applied_col + 1,
+                    "startRowIndex": 1,
+                    "endRowIndex": 10000,
+                    "startColumnIndex": idx,
+                    "endColumnIndex": idx + 1,
                 },
                 "rule": {
                     "condition": {"type": "BOOLEAN"},
-                    "showCustomUi": True,          # this is what makes it a checkbox
+                    "showCustomUi": True,
                     "strict": True,
                 },
             }
-        }]
+        })
+    ss.batch_update({"requests": requests})
+
+
+# Filter views I create + manage. Any other filter views the user adds by hand
+# in the UI are left alone.
+_MANAGED_FILTER_VIEW_TITLES = (
+    "Active (relevant, not applied, not skipped)",
+    "Applied",
+    "Not applying",
+)
+
+
+def _ensure_filter_views(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksheet) -> None:
+    """Idempotently create three filter views on the Jobs tab.
+
+    - "Active" — relevant=TRUE AND applied=FALSE AND not_applying=FALSE,
+      sorted by relevance_score DESC. The default the user lands on when
+      reviewing fresh listings.
+    - "Applied" — applied=TRUE.
+    - "Not applying" — not_applying=TRUE.
+
+    On each sync we rebuild these (delete + recreate) so column-index changes
+    in JOBS_HEADERS stay correctly reflected.
+    """
+    applied_idx = JOBS_HEADERS.index("applied")
+    not_applying_idx = JOBS_HEADERS.index("not_applying")
+    is_relevant_idx = JOBS_HEADERS.index("is_relevant")
+    score_idx = JOBS_HEADERS.index("relevance_score")
+    last_col = len(JOBS_HEADERS)
+    sheet_id = jobs_ws.id
+
+    # Look up existing managed filter views so we can replace them.
+    meta = ss.fetch_sheet_metadata({"includeGridData": False})
+    existing_ids: list[int] = []
+    for s in meta.get("sheets", []):
+        if s["properties"]["sheetId"] != sheet_id:
+            continue
+        for fv in s.get("filterViews") or []:
+            if fv.get("title") in _MANAGED_FILTER_VIEW_TITLES:
+                existing_ids.append(fv["filterViewId"])
+        break
+
+    common_range = {
+        "sheetId": sheet_id,
+        "startRowIndex": 0,
+        "endRowIndex": 10000,
+        "startColumnIndex": 0,
+        "endColumnIndex": last_col,
     }
-    ss.batch_update(request)
+    sort_by_score = [{"dimensionIndex": score_idx, "sortOrder": "DESCENDING"}]
+
+    requests: list[dict] = []
+    for fv_id in existing_ids:
+        requests.append({"deleteFilterView": {"filterId": fv_id}})
+
+    requests.append({
+        "addFilterView": {
+            "filter": {
+                "title": "Active (relevant, not applied, not skipped)",
+                "range": common_range,
+                "sortSpecs": sort_by_score,
+                # hiddenValues hides cells whose displayed text matches.
+                # Booleans render as "TRUE"/"FALSE" in checkbox cells.
+                "criteria": {
+                    str(applied_idx): {"hiddenValues": ["TRUE"]},
+                    str(not_applying_idx): {"hiddenValues": ["TRUE"]},
+                    str(is_relevant_idx): {"hiddenValues": ["FALSE"]},
+                },
+            }
+        }
+    })
+    requests.append({
+        "addFilterView": {
+            "filter": {
+                "title": "Applied",
+                "range": common_range,
+                "sortSpecs": sort_by_score,
+                "criteria": {str(applied_idx): {"hiddenValues": ["FALSE"]}},
+            }
+        }
+    })
+    requests.append({
+        "addFilterView": {
+            "filter": {
+                "title": "Not applying",
+                "range": common_range,
+                "sortSpecs": sort_by_score,
+                "criteria": {str(not_applying_idx): {"hiddenValues": ["FALSE"]}},
+            }
+        }
+    })
+
+    ss.batch_update({"requests": requests})
 
 
 # --------------------------------------------------------------------- top-level
@@ -446,7 +548,8 @@ def sync(conn: sqlite3.Connection, *, now: datetime | None = None) -> dict[str, 
     else:
         jobs_ws.update(range_name="A1", values=[JOBS_HEADERS], value_input_option="USER_ENTERED")
     jobs_ws.freeze(rows=1)
-    _ensure_applied_checkbox_validation(ss, jobs_ws)
+    _ensure_checkbox_validation(ss, jobs_ws)
+    _ensure_filter_views(ss, jobs_ws)
 
     health = _build_health_rows(conn)
     logger.info("Writing %d health rows to %s tab", len(health), HEALTH_TAB)

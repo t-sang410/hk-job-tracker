@@ -17,7 +17,7 @@ from typing import Any
 
 DB_PATH = Path(__file__).resolve().parent.parent / ".tmp" / "jobs.db"
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -70,7 +70,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     -- Round-tripped from Sheet
     user_status TEXT,
     user_notes TEXT,
-    user_applied INTEGER NOT NULL DEFAULT 0
+    user_applied INTEGER NOT NULL DEFAULT 0,
+    user_not_applying INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_source       ON jobs(source);
@@ -129,6 +130,11 @@ MIGRATIONS: dict[int, list[str]] = {
     2: [
         # v2 → v3: round-trip the 'applied' checkbox from the sheet.
         "ALTER TABLE jobs ADD COLUMN user_applied INTEGER NOT NULL DEFAULT 0",
+    ],
+    3: [
+        # v3 → v4: round-trip the 'not_applying' checkbox so the user can
+        # actively dismiss roles without deleting rows.
+        "ALTER TABLE jobs ADD COLUMN user_not_applying INTEGER NOT NULL DEFAULT 0",
     ],
 }
 
