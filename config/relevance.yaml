@@ -103,3 +103,35 @@ duration_penalty:
   threshold_months: 4
   per_month_over: -3
   max_penalty: -15
+
+# Multipliers applied AFTER the additive keyword sum + duration penalty.
+# Only applied when keyword_sum > 0 (so we don't accidentally help a senior
+# role whose score is already deeply negative). soft_penalties pull ranking
+# down (value < 1.0); boosts pull it up (value > 1.0). They compose by
+# product: a row matching three boosts and two penalties gets the full chain.
+multipliers:
+  soft_penalties:
+    - { pattern: "\\byear 3 (?:only|students?)\\b|\\bfinal[- ]year only\\b|\\bpenultimate year only\\b", value: 0.7 }
+    - { pattern: "\\bfluent (?:in )?mandarin\\b|\\bmandarin fluency required\\b|\\bnative mandarin\\b", value: 0.85 }
+    # Sub-6-week internships parsed via the regex below (longer ones ride on
+    # duration_penalty above).
+    - { pattern: "\\b[1-5][- ]week (?:long )?(?:internship|placement|programme?)\\b", value: 0.9 }
+  boosts:
+    - { pattern: "\\b(?:year 2|sophomore|second[- ]year|2nd year)\\b", value: 1.2 }
+    - { pattern: "\\bstem internship scheme\\b", value: 1.1 }
+    - { pattern: "(?:ai|ml|llm|machine learning).{0,40}(?:primary|core|main).{0,20}(?:task|responsibility|focus)", value: 1.15 }
+  # Tech-stack overlap with Adam's strong-language list. One multiplier per
+  # distinct pattern matched (occurrences don't multiply), capped to avoid
+  # blowup on JDs that name every framework on earth.
+  tech_stack_boost:
+    per_match: 1.05
+    cap: 1.3
+    patterns:
+      - "\\bpython\\b"
+      - "\\btypescript\\b"
+      - "\\breact\\b"
+      - "\\bnext\\.?js\\b"
+      - "\\bfastapi\\b"
+      - "\\bpytorch\\b"
+      - "\\baws\\b"
+      - "\\b(?:llm|cursor|claude|gpt)\\b"

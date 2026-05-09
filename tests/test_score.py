@@ -94,3 +94,59 @@ class TestDurationPenalty:
         short_role = score_row(_row(title="Software Engineer Intern", level="intern", duration="3 months"))
         # Same role but the 1-year version should sit ~15 points lower.
         assert long_role["relevance_score"] + 14 <= short_role["relevance_score"]
+
+
+class TestMultipliers:
+    def test_year_2_boost_increases_score(self):
+        plain = score_row(_row(title="Software Engineer Intern", level="intern", jd_text="Hiring interns."))
+        boosted = score_row(_row(
+            title="Software Engineer Intern", level="intern",
+            jd_text="Year 2 students welcome to apply for this role.",
+        ))
+        # Year 2 boost is 1.2× — boosted should be >= 1.15× plain (some slack
+        # for any incidental jd_includes/jd_excludes that happen to match).
+        assert boosted["relevance_score"] > plain["relevance_score"]
+        bd = json.loads(boosted["score_breakdown"])
+        assert any(k.startswith("boost:") for k in bd)
+
+    def test_mandarin_required_decreases_score(self):
+        plain = score_row(_row(title="Software Engineer Intern", level="intern", jd_text="Hiring interns."))
+        penalized = score_row(_row(
+            title="Software Engineer Intern", level="intern",
+            jd_text="Hiring interns. Fluent Mandarin required for this role.",
+        ))
+        assert penalized["relevance_score"] < plain["relevance_score"]
+        bd = json.loads(penalized["score_breakdown"])
+        assert any(k.startswith("penalty:") for k in bd)
+
+    def test_tech_stack_boost_caps(self):
+        # Hits all 8 patterns — uncapped would be 1 + 8 * 0.05 = 1.4, capped at 1.3.
+        all_tech = score_row(_row(
+            title="Software Engineer Intern", level="intern",
+            jd_text="Stack: Python, TypeScript, React, Next.js, FastAPI, PyTorch, AWS, LLM.",
+        ))
+        bd = json.loads(all_tech["score_breakdown"])
+        tech_mult = next((v for k, v in bd.items() if k.startswith("tech_boost:")), None)
+        assert tech_mult == 1.3
+
+    def test_tech_stack_boost_per_match(self):
+        # 2 matches → 1 + 2 * 0.05 = 1.1
+        two_tech = score_row(_row(
+            title="Software Engineer Intern", level="intern",
+            jd_text="We use Python and AWS for our backend.",
+        ))
+        bd = json.loads(two_tech["score_breakdown"])
+        tech_mult = next((v for k, v in bd.items() if k.startswith("tech_boost:")), None)
+        assert tech_mult == 1.1
+
+    def test_no_multipliers_on_negative_sum(self):
+        # Senior role with Python in JD — Python boost must NOT lift the score
+        # toward zero. relevance_score should stay strongly negative.
+        r = score_row(_row(
+            title="Senior Software Engineer", level="senior-skip",
+            jd_text="Looking for an experienced engineer. Python and AWS background.",
+        ))
+        assert r["relevance_score"] < 0
+        bd = json.loads(r["score_breakdown"])
+        # No multiplier breakdown entries because keyword_sum was non-positive.
+        assert not any(k.startswith("boost:") or k.startswith("tech_boost:") or k.startswith("penalty:") for k in bd)

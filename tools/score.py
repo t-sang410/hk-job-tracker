@@ -34,6 +34,20 @@ class ScoreRules:
         self.duration_per_month_over: float = float(dp.get("per_month_over", 0)) if dp else 0.0
         self.duration_max_penalty: float = float(dp.get("max_penalty", 0)) if dp else 0.0
 
+        mults = raw.get("multipliers") or {}
+        self.soft_penalties = [
+            (m["pattern"], re.compile(m["pattern"], flags), float(m["value"]))
+            for m in (mults.get("soft_penalties") or [])
+        ]
+        self.boosts = [
+            (m["pattern"], re.compile(m["pattern"], flags), float(m["value"]))
+            for m in (mults.get("boosts") or [])
+        ]
+        tsb = mults.get("tech_stack_boost") or {}
+        self.tech_per_match: float = float(tsb.get("per_match", 1.0))
+        self.tech_cap: float = float(tsb.get("cap", 1.0))
+        self.tech_patterns = [(p, re.compile(p, flags)) for p in (tsb.get("patterns") or [])]
+
 
 @lru_cache(maxsize=1)
 def load_rules(path: str | None = None) -> ScoreRules:
@@ -112,6 +126,33 @@ def score_row(row: dict[str, Any], rules: ScoreRules | None = None) -> dict[str,
             penalty = max(penalty, rules.duration_max_penalty)
             breakdown[f"duration:{months:.1f}mo>{rules.duration_threshold_months:.0f}"] = round(penalty, 2)
 
-    row["relevance_score"] = round(sum(breakdown.values()), 3)
+    keyword_sum = sum(breakdown.values())
+
+    # Soft multipliers — only applied to positive sums, so a senior role's
+    # already-negative score doesn't get *less* negative when, say, the JD
+    # happens to mention Python.
+    multiplier = 1.0
+    haystack = f"{title}\n{jd}"
+    if keyword_sum > 0:
+        for pat, rx, val in rules.soft_penalties:
+            if rx.search(haystack):
+                multiplier *= val
+                breakdown[f"penalty:{pat}"] = round(val, 3)
+        for pat, rx, val in rules.boosts:
+            if rx.search(haystack):
+                multiplier *= val
+                breakdown[f"boost:{pat}"] = round(val, 3)
+        if rules.tech_patterns and rules.tech_per_match > 1.0:
+            tech_matches = sum(1 for _p, rx in rules.tech_patterns if rx.search(haystack))
+            if tech_matches:
+                tech_mult = min(
+                    1.0 + tech_matches * (rules.tech_per_match - 1.0),
+                    rules.tech_cap,
+                )
+                multiplier *= tech_mult
+                breakdown[f"tech_boost:{tech_matches}match"] = round(tech_mult, 3)
+
+    final = keyword_sum * multiplier if keyword_sum > 0 else keyword_sum
+    row["relevance_score"] = round(final, 3)
     row["score_breakdown"] = json.dumps(breakdown, ensure_ascii=False, sort_keys=True)
     return row
