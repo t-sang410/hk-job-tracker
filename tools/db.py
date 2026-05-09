@@ -17,7 +17,7 @@ from typing import Any
 
 DB_PATH = Path(__file__).resolve().parent.parent / ".tmp" / "jobs.db"
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -71,7 +71,17 @@ CREATE TABLE IF NOT EXISTS jobs (
     user_status TEXT,
     user_notes TEXT,
     user_applied INTEGER NOT NULL DEFAULT 0,
-    user_not_applying INTEGER NOT NULL DEFAULT 0
+    user_not_applying INTEGER NOT NULL DEFAULT 0,
+
+    -- Stage 2 LLM rerank (null when never reranked or jd_hash differs)
+    llm_score REAL,
+    llm_reasoning TEXT,
+    llm_deal_breakers TEXT,
+    llm_year_fit TEXT,
+    llm_tech_fit TEXT,
+    llm_language_fit TEXT,
+    llm_industry_fit TEXT,
+    llm_jd_hash TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_jobs_source       ON jobs(source);
@@ -135,6 +145,19 @@ MIGRATIONS: dict[int, list[str]] = {
         # v3 → v4: round-trip the 'not_applying' checkbox so the user can
         # actively dismiss roles without deleting rows.
         "ALTER TABLE jobs ADD COLUMN user_not_applying INTEGER NOT NULL DEFAULT 0",
+    ],
+    4: [
+        # v4 → v5: Stage 2 LLM rerank. Caches the structured landability
+        # assessment alongside the keyword score. `llm_jd_hash` is the cache
+        # invalidation key — re-score when it != current jd_hash.
+        "ALTER TABLE jobs ADD COLUMN llm_score REAL",
+        "ALTER TABLE jobs ADD COLUMN llm_reasoning TEXT",
+        "ALTER TABLE jobs ADD COLUMN llm_deal_breakers TEXT",
+        "ALTER TABLE jobs ADD COLUMN llm_year_fit TEXT",
+        "ALTER TABLE jobs ADD COLUMN llm_tech_fit TEXT",
+        "ALTER TABLE jobs ADD COLUMN llm_language_fit TEXT",
+        "ALTER TABLE jobs ADD COLUMN llm_industry_fit TEXT",
+        "ALTER TABLE jobs ADD COLUMN llm_jd_hash TEXT",
     ],
 }
 
