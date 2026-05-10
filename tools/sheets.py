@@ -476,6 +476,7 @@ def _ensure_checkbox_validation(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksh
 # in the UI are left alone.
 _MANAGED_FILTER_VIEW_TITLES = (
     "Active (relevant, not applied, not skipped)",
+    "By LLM score",
     "Applied",
     "Not applying",
 )
@@ -497,6 +498,7 @@ def _ensure_filter_views(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksheet) ->
     not_applying_idx = JOBS_HEADERS.index("not_applying")
     is_relevant_idx = JOBS_HEADERS.index("is_relevant")
     score_idx = JOBS_HEADERS.index("relevance_score")
+    llm_score_idx = JOBS_HEADERS.index("llm_score")
     last_col = len(JOBS_HEADERS)
     sheet_id = jobs_ws.id
 
@@ -519,6 +521,7 @@ def _ensure_filter_views(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksheet) ->
         "endColumnIndex": last_col,
     }
     sort_by_score = [{"dimensionIndex": score_idx, "sortOrder": "DESCENDING"}]
+    sort_by_llm = [{"dimensionIndex": llm_score_idx, "sortOrder": "DESCENDING"}]
 
     requests: list[dict] = []
     for fv_id in existing_ids:
@@ -532,6 +535,23 @@ def _ensure_filter_views(ss: gspread.Spreadsheet, jobs_ws: gspread.Worksheet) ->
                 "sortSpecs": sort_by_score,
                 # hiddenValues hides cells whose displayed text matches.
                 # Booleans render as "TRUE"/"FALSE" in checkbox cells.
+                "criteria": {
+                    str(applied_idx): {"hiddenValues": ["TRUE"]},
+                    str(not_applying_idx): {"hiddenValues": ["TRUE"]},
+                    str(is_relevant_idx): {"hiddenValues": ["FALSE"]},
+                },
+            }
+        }
+    })
+    requests.append({
+        "addFilterView": {
+            "filter": {
+                "title": "By LLM score",
+                "range": common_range,
+                # Sort by llm_score DESC. Rows with empty llm_score sort
+                # last under Sheets' DESCENDING ordering, which is exactly
+                # what we want — un-reranked rows fall below scored ones.
+                "sortSpecs": sort_by_llm,
                 "criteria": {
                     str(applied_idx): {"hiddenValues": ["TRUE"]},
                     str(not_applying_idx): {"hiddenValues": ["TRUE"]},

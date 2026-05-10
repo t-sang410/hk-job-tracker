@@ -174,9 +174,10 @@ Derived (overwritten on each sync):
 
 `is_relevant`, `relevance_score` (blended 0.3 kw + 0.7 llm), `keyword_score`, `llm_score` (∈ [0, 1]), `llm_reasoning`, `deal_breakers`, `company`, `title`, `level`, `category`, `location`, `posting_date`, `deadline`, `duration`, `start_date`, `requires_chinese`, `salary`, `application_url`, `jd_preview` (300 chars), `source`, `lifecycle_status` (`active` / `stale` / `expired`), `last_seen_date`, `first_seen_date`, `filter_reason`, `upsert_key` (hidden helper)
 
-Three managed filter views are rebuilt on every sync:
+Four managed filter views are rebuilt on every sync:
 
-- **Active (relevant, not applied, not skipped)** — the default review surface, sorted by blended score DESC
+- **Active (relevant, not applied, not skipped)** — default review surface; same hidden criteria as below but sorted by **blended** `relevance_score` DESC. Use this when you want the keyword scorer's voice mixed in.
+- **By LLM score** — same hidden criteria as Active but sorted by `llm_score` DESC. Use this when you want the LLM's landability judgement to dominate (un-reranked rows fall to the bottom).
 - **Applied** — every row where you've ticked the `applied` checkbox
 - **Not applying** — every row where you've ticked `not_applying`
 
