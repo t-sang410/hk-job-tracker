@@ -22,6 +22,7 @@ from typing import Any, Iterable
 import yaml
 
 CANDIDATE_PATH = Path(__file__).resolve().parent.parent / "config" / "candidate.yaml"
+RESUME_PATH = Path(__file__).resolve().parent.parent / "config" / "resume.md"
 
 # Pricing per million tokens (used for the "cost so far" telemetry).
 # Anthropic: claude-haiku-4-5 — $1.00 in / $5.00 out (anthropic.com/pricing).
@@ -53,15 +54,41 @@ def load_candidate(path: str | None = None) -> dict[str, Any]:
         return yaml.safe_load(f) or {}
 
 
-def _build_prompt(candidate: dict[str, Any], row: dict[str, Any]) -> tuple[str, str]:
+@lru_cache(maxsize=1)
+def load_resume(path: str | None = None) -> str:
+    """Return the resume markdown if present, else empty string.
+
+    Optional — the LLM works fine on the structured candidate.yaml alone, but
+    including the resume gives the model concrete project scope and depth so
+    it can judge stretch vs. landable more accurately.
+    """
+    p = Path(path) if path else RESUME_PATH
+    if not p.exists():
+        return ""
+    return p.read_text(encoding="utf-8").strip()
+
+
+def _build_prompt(
+    candidate: dict[str, Any],
+    row: dict[str, Any],
+    *,
+    resume: str | None = None,
+) -> tuple[str, str]:
     """Return (system, user) prompt strings.
 
-    The system prompt embeds the full candidate profile and instructs the
-    model to emit only JSON. The user prompt names the role and dumps the JD
-    (truncated). Pre-extracted fields (deadline, duration, start_date) are
-    listed explicitly so they survive JD truncation.
+    The system prompt embeds the full candidate profile, optionally the
+    resume markdown, and instructs the model to emit only JSON. The user
+    prompt names the role and dumps the JD (truncated). Pre-extracted
+    fields (deadline, duration, start_date) are listed explicitly so they
+    survive JD truncation.
+
+    `resume` is injectable for testing; defaults to the cached
+    `config/resume.md` if None.
     """
     candidate_yaml = yaml.safe_dump(candidate, sort_keys=False, allow_unicode=True)
+    if resume is None:
+        resume = load_resume()
+    resume_section = f"\nCandidate resume:\n{resume}\n" if resume else ""
     system = (
         "You are evaluating job postings for landability — the probability "
         "that this specific candidate would receive an offer if they applied. "
@@ -77,6 +104,7 @@ def _build_prompt(candidate: dict[str, Any], row: dict[str, Any]) -> tuple[str, 
         "  deal_breakers: array of short strings (empty array if none)\n\n"
         "Candidate profile:\n"
         f"{candidate_yaml}"
+        f"{resume_section}"
     )
     jd = (row.get("jd_text") or "")[:JD_TRUNCATE_CHARS]
     user = (
@@ -232,15 +260,19 @@ def rerank(
     *,
     conn=None,
     candidate: dict[str, Any] | None = None,
+    resume: str | None = None,
     call_llm=None,
 ) -> dict[str, Any]:
     """Rerank up to top_n rows, persisting LLM scores via conn.
 
     `call_llm` is injectable for testing; default dispatches to
-    Anthropic / OpenAI based on env. Returns
-    {called, cached, errors, cost_usd}.
+    Anthropic / OpenAI based on env. `resume` is also injectable —
+    pass `""` from tests to skip the live config/resume.md read.
+    Returns {called, cached, errors, cost_usd}.
     """
     candidate = candidate or load_candidate()
+    if resume is None:
+        resume = load_resume()
     log = logging.getLogger("llm_rerank")
     call = call_llm or _call_llm
 
@@ -262,7 +294,7 @@ def rerank(
             "title", "company", "location", "posting_date", "deadline",
             "duration", "start_date", "jd_text",
         )}
-        system, user = _build_prompt(candidate, row_dict)
+        system, user = _build_prompt(candidate, row_dict, resume=resume)
 
         try:
             raw, usage = call(system, user)

@@ -134,6 +134,19 @@ class TestBuildPrompt:
         assert "10 weeks" in user
         assert "June 2026" in user
 
+    def test_resume_included_when_provided(self):
+        candidate = {"name": "Adam"}
+        row = {"title": "T", "company": "C", "jd_text": "JD"}
+        system, _ = _build_prompt(candidate, row, resume="# My Resume\n\nShipped a PyTorch falsifier.")
+        assert "Candidate resume:" in system
+        assert "PyTorch falsifier" in system
+
+    def test_resume_section_omitted_when_empty(self):
+        candidate = {"name": "Adam"}
+        row = {"title": "T", "company": "C", "jd_text": "JD"}
+        system, _ = _build_prompt(candidate, row, resume="")
+        assert "Candidate resume:" not in system
+
 
 # ---------------------------------------------------------- caching
 
@@ -157,7 +170,7 @@ class TestCache:
         rows = conn.execute("SELECT * FROM jobs WHERE upsert_key=?", (row["upsert_key"],)).fetchall()
         call = _fake_call(_GOOD_RESPONSE)
         stats = rerank(rows, top_n=10, conn=conn, call_llm=call,
-                       candidate={"name": "Adam"})
+                       candidate={"name": "Adam"}, resume="")
         assert stats["called"] == 0
         assert stats["cached"] == 1
         assert len(call.calls) == 0  # type: ignore[attr-defined]
@@ -178,7 +191,7 @@ class TestCache:
         rows = conn.execute("SELECT * FROM jobs WHERE upsert_key=?", (row["upsert_key"],)).fetchall()
         call = _fake_call(_GOOD_RESPONSE)
         stats = rerank(rows, top_n=10, conn=conn, call_llm=call,
-                       candidate={"name": "Adam"})
+                       candidate={"name": "Adam"}, resume="")
         assert stats["called"] == 1
         assert stats["cached"] == 0
         # New result persisted.
@@ -204,7 +217,7 @@ class TestRerankFlow:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         call = _fake_call(_GOOD_RESPONSE)
         stats = rerank(rows, top_n=3, conn=conn, call_llm=call,
-                       candidate={"name": "Adam"})
+                       candidate={"name": "Adam"}, resume="")
         assert stats["called"] == 3
         assert len(call.calls) == 3  # type: ignore[attr-defined]
 
@@ -214,7 +227,7 @@ class TestRerankFlow:
         db.upsert_job(conn, row)
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         call = _fake_call(_GOOD_RESPONSE)
-        rerank(rows, top_n=10, conn=conn, call_llm=call, candidate={"name": "Adam"})
+        rerank(rows, top_n=10, conn=conn, call_llm=call, candidate={"name": "Adam"}, resume="")
         out = conn.execute(
             """SELECT llm_score, llm_reasoning, llm_deal_breakers,
                       llm_year_fit, llm_tech_fit, llm_language_fit,
@@ -235,7 +248,7 @@ class TestRerankFlow:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         call = _fake_call("totally not json")
         stats = rerank(rows, top_n=10, conn=conn, call_llm=call,
-                       candidate={"name": "Adam"})
+                       candidate={"name": "Adam"}, resume="")
         assert stats["called"] == 1
         assert stats["errors"] == 0   # parse error is NOT an error — we store defaults
         out = conn.execute(
@@ -255,7 +268,7 @@ class TestRerankFlow:
             raise RuntimeError("network down")
 
         stats = rerank(rows, top_n=10, conn=conn, call_llm=boom,
-                       candidate={"name": "Adam"})
+                       candidate={"name": "Adam"}, resume="")
         assert stats["errors"] == 1
         # Row stays untouched.
         out = conn.execute(
@@ -272,7 +285,7 @@ class TestRerankFlow:
         rows = conn.execute("SELECT * FROM jobs").fetchall()
         call = _fake_call(_GOOD_RESPONSE, in_tokens=2000, out_tokens=200)
         stats = rerank(rows, top_n=10, conn=conn, call_llm=call,
-                       candidate={"name": "Adam"})
+                       candidate={"name": "Adam"}, resume="")
         # 3 calls × (2000 in × $1/M + 200 out × $5/M) = 3 × ($0.002 + $0.001) = $0.009
         assert abs(stats["cost_usd"] - 0.009) < 1e-6
 
