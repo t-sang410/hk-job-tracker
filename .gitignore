@@ -35,3 +35,7 @@ Thumbs.db
 .claude/
 *.swp
 *.swo
+
+# Personal profile (copy the .example files)
+config/candidate.yaml
+config/resume.md

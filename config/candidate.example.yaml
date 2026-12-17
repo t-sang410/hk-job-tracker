@@ -1,0 +1,40 @@
+# Candidate profile injected into the Stage 2 LLM rerank prompt.
+# Copy to config/candidate.yaml (git-ignored) and fill in your own details.
+# Optionally add config/resume.md (also git-ignored) for richer context.
+# The LLM uses this to judge *landability*: the probability the candidate
+# would receive an offer if they applied.
+
+name: Your Name
+school: Your University
+program: Computer Science (BSc)
+year: 2
+expected_graduation: 2028-05
+
+target_window:
+  start: 2026-05
+  end:   2026-08
+location: Hong Kong only
+
+languages:
+  english:   native
+  cantonese: native
+
+strong_languages:
+  - Python
+  - Java
+
+frameworks:
+  - React
+  - FastAPI
+
+projects:
+  - Example project: one line on what it does and the stack
+
+work_experience: []
+
+# Free-text guidance the LLM should weight heavily.
+landability_bias: |
+  Bias rankings toward landable mid-tier firms, local companies and startups.
+  Do NOT over-weight prestige roles that are low-landability for a year-2
+  student with no prior tech internships. Roles that want final-year students
+  or completed degrees should score low even if the stack matches.

@@ -22,6 +22,8 @@ from typing import Any, Iterable
 import yaml
 
 CANDIDATE_PATH = Path(__file__).resolve().parent.parent / "config" / "candidate.yaml"
+# The real profile is git-ignored; fall back to the committed example so a fresh clone runs.
+CANDIDATE_EXAMPLE_PATH = CANDIDATE_PATH.with_name("candidate.example.yaml")
 RESUME_PATH = Path(__file__).resolve().parent.parent / "config" / "resume.md"
 
 # Pricing per million tokens (used for the "cost so far" telemetry).
@@ -50,6 +52,8 @@ _FIT_VALUES = {"great", "ok", "stretch", "bad"}
 @lru_cache(maxsize=1)
 def load_candidate(path: str | None = None) -> dict[str, Any]:
     p = Path(path) if path else CANDIDATE_PATH
+    if path is None and not p.exists():
+        p = CANDIDATE_EXAMPLE_PATH
     with p.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f) or {}
 

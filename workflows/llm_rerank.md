@@ -10,7 +10,7 @@ unchanged and still runs on every scrape; Stage 2 is opt-in.
 ## Required inputs
 - `.tmp/jobs.db` populated with relevant rows (`is_relevant=1`)
 - `ANTHROPIC_API_KEY` in `.env` (preferred) — or `OPENAI_API_KEY` to fall back to gpt-4o-mini
-- Up-to-date [config/candidate.yaml](../config/candidate.yaml) — the candidate profile injected into the LLM system prompt
+- Up-to-date `config/candidate.yaml` (copied from [candidate.example.yaml](../config/candidate.example.yaml)) — the candidate profile injected into the LLM system prompt
 
 ## One-line run
 ```bash
@@ -49,7 +49,7 @@ These run before the LLM and shape what makes the top-200 cut.
 2. `.venv/bin/python -m tools.runner --rescore` — re-applies filters; rows that newly fail get `is_relevant=0` and skip Stage 2.
 
 ## Tuning the candidate profile
-1. Edit [config/candidate.yaml](../config/candidate.yaml). The `landability_bias` field is the most leveraged knob for steering the LLM's prior.
+1. Edit `config/candidate.yaml` (copied from [candidate.example.yaml](../config/candidate.example.yaml)). The `landability_bias` field is the most leveraged knob for steering the LLM's prior.
 2. Clear the cache (next section) and rerun `--llm-rerank`.
 
 ## Clearing the LLM cache

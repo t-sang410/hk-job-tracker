@@ -39,7 +39,7 @@ uv venv --python /opt/homebrew/opt/python@3.12/bin/python3.12
 
 1. https://console.cloud.google.com → create or pick a project
 2. Enable **Google Sheets API** and **Google Drive API**
-3. OAuth consent screen → **Testing** mode → add `your-google-account@example.com` as a test user
+3. OAuth consent screen → **Testing** mode → add your own Google account as a test user
 4. Credentials → Create OAuth client → **Desktop app** → download the JSON → save as `credentials.json` in the project root
 5. First sync (browser opens for consent — click through the "unverified app" warning):
 
@@ -121,7 +121,7 @@ JobsDB API ─► tools/scrapers/jobsdb.py ─► normalize ─► filter ─►
 ### Two-stage scoring
 
 - **Stage 1** (keyword) runs on every scrape. `tools/filter.py` applies hard filters (excluded titles, YOE > 1 year, completed-degree requirements, non-internship roles, out-of-window start dates, excluded industries) — failing rows get `is_relevant=0` and skip Stage 2. Survivors get a numeric `relevance_score` from `tools/score.py` (additive keyword sum + duration penalty, then multiplied by soft penalties / boosts / tech-stack bonuses).
-- **Stage 2** (LLM) runs on demand via `--llm-rerank`. The top-200 keyword-scoring rows go to Claude Haiku 4.5 with the candidate profile from [config/candidate.yaml](config/candidate.yaml). The LLM returns a structured landability assessment (score, four `*_fit` enums, reasoning, deal-breakers list). Cached by `jd_hash`.
+- **Stage 2** (LLM) runs on demand via `--llm-rerank`. The top-200 keyword-scoring rows go to Claude Haiku 4.5 with the candidate profile from `config/candidate.yaml` (copy [config/candidate.example.yaml](config/candidate.example.yaml)). The LLM returns a structured landability assessment (score, four `*_fit` enums, reasoning, deal-breakers list). Cached by `jd_hash`.
 - The sheet's `relevance_score` cell is **`0.3 × keyword + 0.7 × llm`** when both are set, falling back to keyword alone for non-reranked rows. Re-tuning the blend is a one-line edit in [tools/sheets.py](tools/sheets.py) and a re-sync — no LLM re-run.
 
 ---
@@ -134,7 +134,7 @@ config/
   relevance.yaml       # scoring weights + multipliers block
   search_queries.yaml  # JobsDB search queries
   companies.yaml       # tier-2 companies (skeleton; populated in step 5)
-  candidate.yaml       # candidate profile injected into the LLM prompt
+  candidate.example.yaml  # copy to candidate.yaml (git-ignored); injected into the LLM prompt
 tools/
   db.py                # schema (v5), migrations, upsert
   normalize.py         # title/location norm, upsert_key, jd_hash, date+salary parsers

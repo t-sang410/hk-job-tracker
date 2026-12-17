@@ -18,7 +18,7 @@ uv run python -m tools.sync_to_sheets
 
 ## Sync semantics
 1. OAuth (browser flow on first run, cached token thereafter via `token.json`).
-2. If `GOOGLE_SHEET_ID` is empty in `.env`: create a new sheet "HK Job Tracker" with two tabs (Jobs, Scraper Health), share it with your-google-account@example.com, write the ID back to `.env`.
+2. If `GOOGLE_SHEET_ID` is empty in `.env`: create a new sheet "HK Job Tracker" with two tabs (Jobs, Scraper Health), share it with your Google account, write the ID back to `.env`.
 3. Read all rows from the "Jobs" tab; key by hidden `upsert_key` column.
 4. Copy `status` + `notes` cells back into SQLite `jobs.user_status` / `jobs.user_notes`.
 5. Compute `lifecycle_status` per row: `active` if seen in latest scrape for that source, `stale` if last_seen_date > 7 days ago, `expired` if > 14 days ago.
@@ -28,7 +28,7 @@ uv run python -m tools.sync_to_sheets
 ## First-time setup
 1. Create a Google Cloud project at https://console.cloud.google.com.
 2. Enable the **Google Sheets API** and **Google Drive API**.
-3. Configure an OAuth consent screen (External, Testing — add your-google-account@example.com as a test user).
+3. Configure an OAuth consent screen (External, Testing — add your own Google account as a test user).
 4. Create OAuth client credentials (Desktop app), download `credentials.json`, place it in the project root.
 5. Run the sync; a browser will open to grant access.
 
